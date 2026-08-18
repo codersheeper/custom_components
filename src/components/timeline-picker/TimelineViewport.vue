@@ -1,5 +1,5 @@
 <template>
-  <div class="timeline-track">
+  <div class="timeline-track" :class="{ 'is-empty': isEmpty }">
     <div
       ref="trackContainer"
       class="timeline-track__canvas-wrap"
@@ -12,7 +12,7 @@
       <canvas ref="trackCanvas" class="timeline-track__canvas" />
 
       <div
-        v-if="rangeEnabled && rangeStart !== null && rangeEnd !== null"
+        v-if="!isEmpty && rangeEnabled && rangeStart !== null && rangeEnd !== null"
         class="timeline-track__range"
         :style="rangeStyle"
       >
@@ -30,7 +30,11 @@
         </div>
       </div>
 
-      <div class="timeline-track__cursor" :style="{ left: cursorLeftPercent + '%' }">
+      <div
+        v-if="!isEmpty"
+        class="timeline-track__cursor"
+        :style="{ left: cursorLeftPercent + '%' }"
+      >
         <div class="timeline-track__cursor-tick timeline-track__cursor-tick--top" />
         <div class="timeline-track__cursor-line" />
         <div class="timeline-track__cursor-tick timeline-track__cursor-tick--bottom" />
@@ -52,9 +56,7 @@ const ZOOM_SPAN_MAP = {
   3: 360,
   4: 180,
   5: 60,
-  6: 30,
-  7: 10,
-  8: 1
+  6: 30
 }
 
 /** 一天总分钟数（00:00 ~ 24:00） */
@@ -87,7 +89,9 @@ const props = defineProps({
 
 const emit = defineEmits(['seek', 'range-change'])
 
-// --- DOM 引用 ---
+/** 无有效节点时为 empty 态 */
+const isEmpty = computed(() => props.nodes.length === 0)
+
 const trackCanvas = ref(null)
 const trackContainer = ref(null)
 
@@ -99,7 +103,6 @@ const viewStartMinute = ref(0)
 /** 可见窗口跨度（分钟），默认 1440 即全天 */
 const viewSpanMinutes = ref(TOTAL_MINUTES)
 
-// --- 拖拽交互状态 ---
 /** 是否正在拖拽平移时间轴 */
 const isDraggingTimeline = ref(false)
 /** 拖拽起始时的鼠标 X 坐标 */
@@ -109,7 +112,6 @@ let dragStartViewStart = 0
 /** 正在拖拽的范围手柄：'left' | 'right' | null */
 let draggingRangeHandle = null
 
-// --- 范围选择状态（通过 range-change 事件同步给父组件） ---
 /** 范围起始分钟，默认 08:00 */
 const rangeStart = ref(480)
 /** 范围结束分钟，默认 12:00 */
@@ -212,12 +214,12 @@ const drawTimeline = () => {
   const trackWidth = width - edgePad * 2
   const minuteToX = (minute) => edgePad + ((minute - startM) / spanM) * trackWidth
 
-  const majorTickLen = 10
-  const minorTickLen = 6
-  const fineTickLen = 4
-  const labelY = 24
-  const baselineY = 28
-  const nodeY = 34
+  const majorTickLen = 8
+  const minorTickLen = 5
+  const fineTickLen = 3
+  const labelY = 18
+  const baselineY = 22
+  const nodeY = 28
 
   let majorInterval = 120
   let minorInterval = 30
@@ -296,6 +298,8 @@ const getMinuteByEventX = (offsetX, elementWidth) => {
 
 /** 按下：定位游标并开始记录拖拽起点 */
 const onMouseDown = (e) => {
+  if (isEmpty.value) return
+
   const rect = e.currentTarget.getBoundingClientRect()
   const offsetX = e.clientX - rect.left
 
@@ -321,7 +325,7 @@ const onMouseMove = (e) => {
     return
   }
 
-  if (!isDraggingTimeline.value) return
+  if (!isDraggingTimeline.value || isEmpty.value) return
 
   const dx = e.clientX - dragStartX
   const rect = trackContainer.value.getBoundingClientRect()
@@ -352,6 +356,8 @@ const handleZoomChange = (level) => {
 
 /** 滚轮：Ctrl + 滚轮缩放，普通滚轮平移视口 */
 const onWheel = (e) => {
+  if (isEmpty.value) return
+
   if (e.ctrlKey) {
     zoomLevel.value =
       e.deltaY < 0
@@ -430,10 +436,15 @@ onUnmounted(() => {
   user-select: none;
 }
 
+.timeline-track.is-empty .timeline-track__canvas-wrap {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 .timeline-track__canvas-wrap {
   position: relative;
   width: 100%;
-  height: 44px;
+  height: 36px;
   overflow: visible;
   cursor: crosshair;
   background: transparent;

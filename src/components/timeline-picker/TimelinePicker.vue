@@ -1,40 +1,73 @@
 <template>
   <div class="timeline-picker">
-    <div v-if="showControls" class="timeline-picker__toolbar">
-      <el-button-group size="small">
-        <el-button title="上一天" @click="changeDay(-1)">
-          <el-icon><ArrowLeft /></el-icon>
-        </el-button>
-        <el-button title="今天" @click="goToday">今天</el-button>
-        <el-button title="下一天" @click="changeDay(1)">
-          <el-icon><ArrowRight /></el-icon>
-        </el-button>
-      </el-button-group>
-
-      <el-checkbox v-if="showRange" v-model="rangeEnabled" size="small">
-        范围选择
-      </el-checkbox>
-    </div>
-
     <div class="timeline-picker__main">
-      <div v-if="showPlayback || showControls" class="timeline-picker__playback">
-        <div v-if="showControls" class="timeline-picker__date-wrap">
-          <el-date-picker
-            v-model="currentDate"
-            type="date"
-            placeholder="选择日期"
-            format="YYYY-MM-DD"
-            value-format="YYYY-MM-DD"
-            size="small"
-            :disabled-date="disabledDate"
-            @change="handleDateChange"
-          />
+      <div
+        v-if="showPlayback || showControls || showRange"
+        class="timeline-picker__playback"
+      >
+        <div v-if="showControls" class="timeline-picker__date-row">
+          <div class="timeline-picker__date-wrap">
+            <el-date-picker
+              v-model="currentDate"
+              type="date"
+              placeholder="选择日期"
+              format="YYYY-MM-DD"
+              value-format="YYYY-MM-DD"
+              size="small"
+              :disabled-date="disabledDate"
+              @change="handleDateChange"
+            />
+          </div>
+          <div ref="expandRef" class="timeline-picker__expand">
+            <el-icon
+              class="timeline-picker__expand-icon"
+              @click.stop="toggleExpandPopup"
+            >
+              <Expand v-if="expandPopupVisible" />
+              <Fold v-else />
+            </el-icon>
+            <ul v-show="expandPopupVisible" class="timeline-picker__expand-popup">
+              <li>
+                <el-checkbox v-model="rangeEnabled" size="small">
+                  范围选择
+                </el-checkbox>
+              </li>
+              <li
+                class="timeline-picker__expand-item timeline-picker__expand-item--speed"
+                @mouseenter="showSpeedSubmenu"
+                @mouseleave="hideSpeedSubmenu"
+              >
+                <span class="timeline-picker__speed-label">播放速度</span>
+                <span class="timeline-picker__speed-value">{{ playSpeed }}x</span>
+                <div
+                  v-show="speedSubmenuVisible"
+                  class="timeline-picker__speed-submenu-wrap"
+                  @mouseenter="showSpeedSubmenu"
+                  @mouseleave="hideSpeedSubmenu"
+                >
+                  <ul class="timeline-picker__speed-submenu">
+                    <li
+                      v-for="speed in PLAY_SPEED_OPTIONS"
+                      :key="speed"
+                      class="timeline-picker__speed-option"
+                      :class="{ 'is-active': playSpeed === speed }"
+                      @click.stop="selectPlaySpeed(speed)"
+                    >
+                      {{ speed }}x
+                    </li>
+                  </ul>
+                </div>
+              </li>
+            </ul>
+          </div>
+          <el-switch v-model="displaySwitch" size="small" />
         </div>
-        <template v-if="showPlayback">
+        <div v-if="showPlayback" class="timeline-picker__media-group">
           <button
             type="button"
             class="timeline-picker__media-btn"
             title="跳到开始"
+            :disabled="!hasNodes"
             @click="skipToStart"
           >
             <el-icon><DArrowLeft /></el-icon>
@@ -43,6 +76,7 @@
             type="button"
             class="timeline-picker__media-btn"
             title="上一个有效节点"
+            :disabled="!hasNodes"
             @click="stepNode(-1)"
           >
             <el-icon><CaretLeft /></el-icon>
@@ -51,6 +85,7 @@
             type="button"
             class="timeline-picker__media-btn timeline-picker__media-btn--play"
             :title="isPlaying ? '暂停' : '播放'"
+            :disabled="!hasNodes"
             @click="togglePlay"
           >
             <el-icon>
@@ -62,6 +97,7 @@
             type="button"
             class="timeline-picker__media-btn"
             title="下一个有效节点"
+            :disabled="!hasNodes"
             @click="stepNode(1)"
           >
             <el-icon><CaretRight /></el-icon>
@@ -70,25 +106,26 @@
             type="button"
             class="timeline-picker__media-btn"
             title="跳到结束"
+            :disabled="!hasNodes"
             @click="skipToEnd"
           >
             <el-icon><DArrowRight /></el-icon>
           </button>
-        </template>
+        </div>
       </div>
 
       <div class="timeline-picker__viewport">
         <TimelineViewport
-          :current-minute="currentMinute"
+          :current-minute="currentMinute ?? 0"
           :nodes="currentDateNodes"
-          :range-enabled="rangeEnabled"
+          :range-enabled="rangeEnabled && hasNodes"
           :auto-follow="isPlaying"
           @seek="setCurrentMinute"
           @range-change="handleRangeChange"
         />
       </div>
 
-      <div class="timeline-picker__current">
+      <div class="timeline-picker__current" :class="{ 'is-empty': !hasNodes }">
         <span class="timeline-picker__current-time">{{ currentTimeStr }}</span>
       </div>
     </div>
@@ -99,14 +136,14 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import dayjs from 'dayjs'
 import {
-  ArrowLeft,
-  ArrowRight,
   CaretLeft,
   CaretRight,
   DArrowLeft,
   DArrowRight,
   VideoPlay,
-  VideoPause
+  VideoPause,
+  Expand,
+  Fold
 } from '@element-plus/icons-vue'
 import TimelineViewport from './TimelineViewport.vue'
 
@@ -136,7 +173,7 @@ const props = defineProps({
   /** 是否显示范围选择 */
   showRange: {
     type: Boolean,
-    default: true
+    default: false
   },
   /** 是否显示底部控制栏 */
   showControls: {
@@ -167,17 +204,74 @@ const emit = defineEmits([
   'pause'
 ])
 
+/** 播放定时器间隔（毫秒），实际间隔 = 值 / playSpeed */
 const PLAY_INTERVAL_MS = 100
+/** 可选播放倍速 */
+const PLAY_SPEED_OPTIONS = [1, 2, 4, 8]
 
 const currentDate = ref(props.modelValue)
+/** 当前节点在 currentDateNodes 中的索引 */
 const currentNodeIndex = ref(0)
-const freeMinute = ref(parseTimeInput(props.time) ?? 634)
 
+/** 是否正在播放 */
 const isPlaying = ref(false)
+/** 播放定时器 */
 let playTimer = null
 
+/** 是否启用范围选择 */
 const rangeEnabled = ref(false)
+/** 占位开关，暂无业务逻辑 */
+const displaySwitch = ref(false)
+/** 展开菜单容器 ref，用于点击外部关闭 */
+const expandRef = ref(null)
+/** 展开菜单是否可见 */
+const expandPopupVisible = ref(false)
+/** 当前播放倍速 */
+const playSpeed = ref(1)
+/** 播放速度子菜单是否可见 */
+const speedSubmenuVisible = ref(false)
+/** 子菜单延迟关闭定时器 */
+let speedSubmenuTimer = null
 
+/** 切换展开菜单 */
+const toggleExpandPopup = () => {
+  expandPopupVisible.value = !expandPopupVisible.value
+}
+
+/** 显示播放速度子菜单 */
+const showSpeedSubmenu = () => {
+  if (speedSubmenuTimer) {
+    clearTimeout(speedSubmenuTimer)
+    speedSubmenuTimer = null
+  }
+  speedSubmenuVisible.value = true
+}
+
+/** 延迟关闭播放速度子菜单 */
+const hideSpeedSubmenu = () => {
+  speedSubmenuTimer = setTimeout(() => {
+    speedSubmenuVisible.value = false
+    speedSubmenuTimer = null
+  }, 150)
+}
+
+/** 选择播放倍速 */
+const selectPlaySpeed = (speed) => {
+  playSpeed.value = speed
+  if (isPlaying.value) {
+    restartPlayTimer()
+  }
+}
+
+/** 点击外部关闭展开菜单 */
+const handleDocumentClick = (e) => {
+  if (!expandPopupVisible.value) return
+  if (expandRef.value && !expandRef.value.contains(e.target)) {
+    expandPopupVisible.value = false
+  }
+}
+
+/** 解析 time 为分钟数（0-1439），无效时返回 null */
 function parseTimeInput(value) {
   if (value === null || value === undefined || value === '') return null
   if (typeof value === 'number') {
@@ -191,14 +285,18 @@ function parseTimeInput(value) {
   return Math.max(0, Math.min(1439, h * 60 + m))
 }
 
+/** 分钟数格式化为 HH:mm:ss，无效时返回占位符 */
 function formatMinuteToTime(minute) {
+  if (minute === null || minute === undefined) return '--:--:--'
   const h = Math.floor(minute / 60)
   const m = minute % 60
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`
 }
 
+/** 是否传入了 timestamps */
 const hasTimestampData = computed(() => props.timestamps.length > 0)
 
+/** 按日期分组的节点：{ 'YYYY-MM-DD': [{ ts, minute }] } */
 const timestampsByDate = computed(() => {
   const map = {}
   for (const ts of props.timestamps) {
@@ -214,50 +312,47 @@ const timestampsByDate = computed(() => {
   return map
 })
 
-const availableDates = computed(() => Object.keys(timestampsByDate.value).sort())
-
+/** 当前日期的有效节点 */
 const currentDateNodes = computed(
   () => timestampsByDate.value[currentDate.value] || []
 )
 
+/** 当前日期是否有有效节点 */
+const hasNodes = computed(() => currentDateNodes.value.length > 0)
+
+/** 当前选中分钟（0-1439），无节点时为 null */
 const currentMinute = computed(() => {
-  if (hasTimestampData.value && currentDateNodes.value.length) {
-    const idx = Math.min(currentNodeIndex.value, currentDateNodes.value.length - 1)
-    return currentDateNodes.value[idx]?.minute ?? 0
-  }
-  return freeMinute.value
+  if (!hasNodes.value) return null
+  const idx = Math.min(currentNodeIndex.value, currentDateNodes.value.length - 1)
+  return currentDateNodes.value[idx]?.minute ?? null
 })
 
+/** 当前选中 Unix 时间戳（秒），无节点时为 null */
 const currentTimestamp = computed(() => {
-  if (hasTimestampData.value && currentDateNodes.value.length) {
-    const idx = Math.min(currentNodeIndex.value, currentDateNodes.value.length - 1)
-    return currentDateNodes.value[idx]?.ts ?? null
-  }
-  return dayjs(currentDate.value)
-    .startOf('day')
-    .add(currentMinute.value, 'minute')
-    .unix()
+  if (!hasNodes.value) return null
+  const idx = Math.min(currentNodeIndex.value, currentDateNodes.value.length - 1)
+  return currentDateNodes.value[idx]?.ts ?? null
 })
 
+/** 吸附到最近有效节点 */
 function setCurrentMinute(minute) {
-  if (hasTimestampData.value && currentDateNodes.value.length) {
-    const nodes = currentDateNodes.value
-    let bestIdx = 0
-    let bestDist = Infinity
-    for (let i = 0; i < nodes.length; i++) {
-      const dist = Math.abs(nodes[i].minute - minute)
-      if (dist < bestDist) {
-        bestDist = dist
-        bestIdx = i
-      }
+  if (!hasNodes.value) return
+
+  const nodes = currentDateNodes.value
+  let bestIdx = 0
+  let bestDist = Infinity
+  for (let i = 0; i < nodes.length; i++) {
+    const dist = Math.abs(nodes[i].minute - minute)
+    if (dist < bestDist) {
+      bestDist = dist
+      bestIdx = i
     }
-    currentNodeIndex.value = bestIdx
-    return
   }
-  freeMinute.value = Math.max(0, Math.min(1439, Math.round(minute)))
+  currentNodeIndex.value = bestIdx
 }
 
-function findNodeIndexByMinute(target, direction = 0) {
+/** 查找节点索引，direction：-1 向前 / 1 向后 */
+function findNodeIndexByMinute(target, direction) {
   const nodes = currentDateNodes.value
   if (!nodes.length) return 0
 
@@ -268,33 +363,29 @@ function findNodeIndexByMinute(target, direction = 0) {
     return 0
   }
 
-  if (direction > 0) {
-    for (let i = 0; i < nodes.length; i++) {
-      if (nodes[i].minute >= target) return i
-    }
-    return nodes.length - 1
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i].minute >= target) return i
   }
-
-  return nodes.findIndex((node) => node.minute === target)
+  return nodes.length - 1
 }
 
+/** 抛出 change 事件 */
 function emitChange() {
   emit('change', {
     date: currentDate.value,
-    time: formatMinuteToTime(currentMinute.value),
+    time: hasNodes.value ? formatMinuteToTime(currentMinute.value) : null,
     minute: currentMinute.value,
     timestamp: currentTimestamp.value
   })
 }
 
-const disabledDate = (date) => {
-  if (!hasTimestampData.value) return false
-  const key = dayjs(date).format('YYYY-MM-DD')
-  return !timestampsByDate.value[key]?.length
-}
+/** 日期选择器禁用规则：仅允许今天之前的日期 */
+const disabledDate = (date) => !dayjs(date).isBefore(dayjs(), 'day')
 
+/** 右侧当前时间展示文本 */
 const currentTimeStr = computed(() => formatMinuteToTime(currentMinute.value))
 
+// 同步外部 v-model 日期
 watch(
   () => props.modelValue,
   (val) => {
@@ -304,16 +395,22 @@ watch(
   }
 )
 
-watch(currentDate, (val) => {
+// 日期变更：同步 v-model，重新吸附或进入 empty 态
+watch(currentDate, () => {
   emit('update:modelValue', val)
-  if (hasTimestampData.value) {
-    setCurrentMinute(currentMinute.value)
+  if (hasNodes.value) {
+    setCurrentMinute(currentMinute.value ?? 0)
+  } else {
+    stopPlay()
+    currentNodeIndex.value = 0
   }
 })
 
+// 同步外部 v-model:time
 watch(
   () => props.time,
   (val) => {
+    if (!hasNodes.value) return
     const parsed = parseTimeInput(val)
     if (parsed !== null && parsed !== currentMinute.value) {
       setCurrentMinute(parsed)
@@ -326,79 +423,58 @@ watch(
   () => {
     if (hasTimestampData.value) {
       initFromTimestamps()
+    } else {
+      stopPlay()
+      currentNodeIndex.value = 0
     }
   }
 )
 
+// 选中状态变更：同步 v-model:time 并触发 change
 watch([currentMinute, currentDate, currentTimestamp], () => {
-  emit('update:time', formatMinuteToTime(currentMinute.value))
+  emit('update:time', hasNodes.value ? formatMinuteToTime(currentMinute.value) : null)
   emitChange()
 })
 
+// 节点为空时停止播放
+watch(hasNodes, (val) => {
+  if (!val) stopPlay()
+})
+
+/** 转发范围变更 */
 const handleRangeChange = ({ start, end }) => {
   emit('update:rangeStart', start)
   emit('update:rangeEnd', end)
   emit('range-change', { start, end })
 }
 
+/** 日期选择器 change 回调 */
 const handleDateChange = () => {
   emit('date-change', currentDate.value)
 }
 
-const changeDay = (offset) => {
-  if (hasTimestampData.value && availableDates.value.length) {
-    const idx = availableDates.value.indexOf(currentDate.value)
-    const nextIdx = idx + offset
-    if (nextIdx >= 0 && nextIdx < availableDates.value.length) {
-      currentDate.value = availableDates.value[nextIdx]
-      emit('date-change', currentDate.value)
-    }
-    return
-  }
-
-  currentDate.value = dayjs(currentDate.value).add(offset, 'day').format('YYYY-MM-DD')
-  emit('date-change', currentDate.value)
-}
-
-const goToday = () => {
-  const today = dayjs().format('YYYY-MM-DD')
-  if (hasTimestampData.value && availableDates.value.length) {
-    currentDate.value = availableDates.value.includes(today)
-      ? today
-      : availableDates.value[availableDates.value.length - 1]
-  } else {
-    currentDate.value = today
-  }
-  emit('date-change', currentDate.value)
-}
-
+/** 步进节点，dir：-1 上一个 / 1 下一个 */
 const stepNode = (dir) => {
-  if (hasTimestampData.value && currentDateNodes.value.length) {
-    const target = currentMinute.value + dir * props.step
-    currentNodeIndex.value = findNodeIndexByMinute(target, dir)
-  } else {
-    setCurrentMinute(currentMinute.value + dir * props.step)
-  }
+  if (!hasNodes.value) return
+  const target = currentMinute.value + dir * props.step
+  currentNodeIndex.value = findNodeIndexByMinute(target, dir)
 }
 
+/** 跳到首个节点 */
 const skipToStart = () => {
-  if (hasTimestampData.value && currentDateNodes.value.length) {
-    currentNodeIndex.value = 0
-  } else {
-    setCurrentMinute(0)
-  }
+  if (!hasNodes.value) return
+  currentNodeIndex.value = 0
 }
 
+/** 跳到末个节点 */
 const skipToEnd = () => {
-  if (hasTimestampData.value && currentDateNodes.value.length) {
-    currentNodeIndex.value = currentDateNodes.value.length - 1
-  } else {
-    setCurrentMinute(1439)
-  }
+  if (!hasNodes.value) return
+  currentNodeIndex.value = currentDateNodes.value.length - 1
 }
 
+/** 根据 timestamps 初始化日期与节点 */
 const initFromTimestamps = () => {
-  const dates = availableDates.value
+  const dates = Object.keys(timestampsByDate.value).sort()
   if (!dates.length) return
 
   if (props.modelValue && dates.includes(props.modelValue)) {
@@ -415,27 +491,35 @@ const initFromTimestamps = () => {
   }
 }
 
+/** 播放单步推进，到达末尾返回 false */
 const advancePlayStep = () => {
-  if (hasTimestampData.value && currentDateNodes.value.length) {
-    const target = currentMinute.value + props.step
-    const nextIdx = findNodeIndexByMinute(target, 1)
-    if (nextIdx <= currentNodeIndex.value) {
-      stopPlay()
-      return false
-    }
-    currentNodeIndex.value = nextIdx
-    return true
+  if (!hasNodes.value) {
+    stopPlay()
+    return false
   }
 
-  if (freeMinute.value < 1439) {
-    setCurrentMinute(freeMinute.value + props.step)
-    return true
+  const target = currentMinute.value + props.step
+  const nextIdx = findNodeIndexByMinute(target, 1)
+  if (nextIdx <= currentNodeIndex.value) {
+    stopPlay()
+    return false
   }
-
-  stopPlay()
-  return false
+  currentNodeIndex.value = nextIdx
+  return true
 }
 
+/** 按当前倍速重启播放定时器 */
+const restartPlayTimer = () => {
+  if (playTimer) {
+    clearInterval(playTimer)
+    playTimer = null
+  }
+  playTimer = setInterval(() => {
+    if (!advancePlayStep()) return
+  }, PLAY_INTERVAL_MS / playSpeed.value)
+}
+
+/** 停止播放 */
 const stopPlay = () => {
   if (!isPlaying.value) return
   isPlaying.value = false
@@ -446,14 +530,15 @@ const stopPlay = () => {
   emit('pause')
 }
 
+/** 开始播放 */
 const startPlay = () => {
+  if (!hasNodes.value) return
   isPlaying.value = true
   emit('play')
-  playTimer = setInterval(() => {
-    if (!advancePlayStep()) return
-  }, PLAY_INTERVAL_MS)
+  restartPlayTimer()
 }
 
+/** 切换播放/暂停 */
 const togglePlay = () => {
   if (isPlaying.value) {
     stopPlay()
@@ -462,12 +547,9 @@ const togglePlay = () => {
   }
 }
 
-const jumpToTimeMinutes = (minutes) => {
-  setCurrentMinute(minutes)
-}
-
+/** 键盘左右键步进 */
 const handleKeyDown = (e) => {
-  if (!props.keyboardEnabled) return
+  if (!props.keyboardEnabled || !hasNodes.value) return
   if (e.key === 'ArrowLeft') {
     stepNode(-1)
     e.preventDefault()
@@ -484,23 +566,17 @@ onMounted(() => {
   if (props.keyboardEnabled) {
     window.addEventListener('keydown', handleKeyDown)
   }
+  document.addEventListener('click', handleDocumentClick)
 })
 
 onUnmounted(() => {
   stopPlay()
+  if (speedSubmenuTimer) {
+    clearTimeout(speedSubmenuTimer)
+    speedSubmenuTimer = null
+  }
+  document.removeEventListener('click', handleDocumentClick)
   window.removeEventListener('keydown', handleKeyDown)
-})
-
-defineExpose({
-  jumpToTime: jumpToTimeMinutes,
-  goToday,
-  changeDay,
-  stepNode,
-  skipToStart,
-  skipToEnd,
-  togglePlay,
-  startPlay,
-  stopPlay
 })
 </script>
 
@@ -510,22 +586,12 @@ defineExpose({
   overflow: visible;
   background: #fff;
   border: 1px solid #e2e8f0;
-  border-radius: 12px;
-  padding: 20px;
+  border-radius: 8px;
+  padding: 8px 16px;
   box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1);
   color: #303133;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
     sans-serif;
-}
-
-.timeline-picker__toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-  margin-bottom: 12px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid #f1f5f9;
 }
 
 .timeline-picker__main {
@@ -539,41 +605,190 @@ defineExpose({
   display: flex;
   flex-shrink: 0;
   align-items: center;
+  gap: 8px;
+}
+
+.timeline-picker__media-group {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 0;
+}
+
+.timeline-picker__playback :deep(.el-checkbox) {
+  height: auto;
+  margin-right: 0;
+}
+
+.timeline-picker__playback :deep(.el-checkbox__label) {
+  font-size: 12px;
+  padding-left: 4px;
 }
 
 .timeline-picker__media-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 22px;
+  height: 22px;
   padding: 0;
+  margin: 0;
   border: none;
   background: transparent;
   color: #2563eb;
-  font-size: 18px;
+  font-size: 15px;
   line-height: 1;
   cursor: pointer;
   transition: opacity 0.15s;
 }
 
-.timeline-picker__media-btn:hover {
+.timeline-picker__media-btn:hover:not(:disabled) {
   opacity: 0.75;
 }
 
+.timeline-picker__media-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
 .timeline-picker__media-btn--play {
-  width: 42px;
-  height: 42px;
+  width: 30px;
+  height: 30px;
+  margin: 0 1px;
   border-radius: 50%;
   background: #2563eb;
   color: #fff;
-  font-size: 22px;
-  box-shadow: 0 2px 8px rgb(37 99 235 / 0.35);
+  font-size: 17px;
+  box-shadow: 0 2px 6px rgb(37 99 235 / 0.3);
 }
 
-.timeline-picker__media-btn--play:hover {
+.timeline-picker__media-btn--play:hover:not(:disabled) {
   opacity: 0.9;
   background: #1d4ed8;
+}
+
+.timeline-picker__date-row {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 8px;
+  margin-right: 2px;
+}
+
+.timeline-picker__expand {
+  position: relative;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+}
+
+.timeline-picker__expand-icon {
+  font-size: 16px;
+  color: #2563eb;
+  cursor: pointer;
+}
+
+.timeline-picker__expand-popup {
+  position: absolute;
+  bottom: 100%;
+  left: -30px;
+  z-index: 30;
+  margin: 0;
+  padding: 0 0 8px;
+  min-width: 60px;
+  list-style: none;
+  background: transparent;
+  border: none;
+}
+
+.timeline-picker__expand-popup > li {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 0 12px;
+  background: #fff;
+  border-left: 1px solid #e2e8f0;
+  border-right: 1px solid #e2e8f0;
+}
+
+.timeline-picker__expand-popup > li:first-child {
+  padding-top: 6px;
+  border-top: 1px solid #e2e8f0;
+  border-radius: 6px 6px 0 0;
+  box-shadow: 0 -8px 16px rgb(15 23 42 / 0.12);
+}
+
+.timeline-picker__expand-popup > li:last-child {
+  padding-bottom: 6px;
+  border-bottom: 1px solid #e2e8f0;
+  border-radius: 0 0 6px 6px;
+}
+
+.timeline-picker__expand-item--speed {
+  position: relative;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: default;
+  white-space: nowrap;
+}
+
+.timeline-picker__speed-label,
+.timeline-picker__speed-value {
+  font-size: 12px;
+  color: #303133;
+}
+
+.timeline-picker__speed-value {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.timeline-picker__speed-submenu-wrap {
+  position: absolute;
+  top: 0;
+  left: 100%;
+  padding-left: 4px;
+}
+
+.timeline-picker__speed-submenu {
+  margin: 0;
+  padding: 4px 0;
+  min-width: 56px;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  box-shadow: 0 8px 16px rgb(15 23 42 / 0.12);
+}
+
+.timeline-picker__speed-option {
+  min-height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+  line-height: 28px;
+  color: #303133;
+  cursor: pointer;
+  background: #fff;
+  border: none;
+}
+
+.timeline-picker__speed-option:hover {
+  background: #f1f5f9;
+}
+
+.timeline-picker__speed-option.is-active {
+  color: #2563eb;
+  font-weight: 600;
+}
+
+.timeline-picker__expand-popup :deep(.el-checkbox) {
+  height: auto;
+  margin-right: 0;
+}
+
+.timeline-picker__expand-popup :deep(.el-checkbox__label) {
+  font-size: 12px;
+  padding-left: 6px;
 }
 
 .timeline-picker__date-wrap {
@@ -587,8 +802,11 @@ defineExpose({
 }
 
 .timeline-picker__date-wrap :deep(.el-input__wrapper) {
+  padding-top: 0;
+  padding-bottom: 0;
   padding-left: 6px;
   padding-right: 4px;
+  min-height: 24px;
 }
 
 .timeline-picker__date-wrap :deep(.el-input__inner) {
@@ -601,17 +819,22 @@ defineExpose({
   align-items: center;
   position: relative;
   z-index: 2;
-  margin-left: 24px;
-  height: 28px;
-  padding: 0 10px;
+  margin-left: 14px;
+  height: 24px;
+  padding: 0 8px;
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 999px;
 }
 
+.timeline-picker__current.is-empty .timeline-picker__current-time {
+  color: #94a3b8;
+  font-weight: 500;
+}
+
 .timeline-picker__current-time {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 700;
   line-height: 1;
   color: #2563eb;
