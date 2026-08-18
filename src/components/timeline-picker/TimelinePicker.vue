@@ -397,7 +397,7 @@ watch(
 
 // 日期变更：同步 v-model，重新吸附或进入 empty 态
 watch(currentDate, () => {
-  emit('update:modelValue', val)
+  emit('update:modelValue', currentDate.value)
   if (hasNodes.value) {
     setCurrentMinute(currentMinute.value ?? 0)
   } else {
