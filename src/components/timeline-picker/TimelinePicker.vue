@@ -1,101 +1,91 @@
 <template>
   <div class="timeline-picker">
-    <!-- 时间轴视口 -->
-    <div class="timeline-picker__viewport">
-      <div
-        ref="timelineContainer"
-        class="timeline-picker__canvas-wrap"
-        @mousedown="onMouseDown"
-        @mousemove="onMouseMove"
-        @mouseup="onMouseUp"
-        @mouseleave="onMouseUp"
-        @wheel.prevent="onWheel"
-      >
-        <canvas ref="timelineCanvas" class="timeline-picker__canvas" />
+    <div v-if="showControls" class="timeline-picker__toolbar">
+      <el-button-group size="small">
+        <el-button title="上一天" @click="changeDay(-1)">
+          <el-icon><ArrowLeft /></el-icon>
+        </el-button>
+        <el-button title="今天" @click="goToday">今天</el-button>
+        <el-button title="下一天" @click="changeDay(1)">
+          <el-icon><ArrowRight /></el-icon>
+        </el-button>
+      </el-button-group>
 
-        <div
-          v-if="rangeEnabled && rangeStart !== null && rangeEnd !== null"
-          class="timeline-picker__range"
-          :style="rangeStyle"
-        >
-          <div
-            class="timeline-picker__range-handle timeline-picker__range-handle--left"
-            @mousedown.stop="startDragRangeHandle('left')"
-          >
-            <el-icon><Rank /></el-icon>
-          </div>
-          <div
-            class="timeline-picker__range-handle timeline-picker__range-handle--right"
-            @mousedown.stop="startDragRangeHandle('right')"
-          >
-            <el-icon><Rank /></el-icon>
-          </div>
-        </div>
-
-        <div
-          class="timeline-picker__cursor"
-          :style="{ left: cursorLeftPercent + '%' }"
-        >
-          <div class="timeline-picker__cursor-tick timeline-picker__cursor-tick--top" />
-          <div class="timeline-picker__cursor-line" />
-          <div class="timeline-picker__cursor-tick timeline-picker__cursor-tick--bottom" />
-          <div class="timeline-picker__cursor-tooltip">{{ currentTimeStr }}</div>
-        </div>
-      </div>
+      <el-checkbox v-if="showRange" v-model="rangeEnabled" size="small">
+        范围选择
+      </el-checkbox>
     </div>
 
-    <!-- 底部控制区域 -->
-    <div v-if="showControls" class="timeline-picker__footer">
-      <div class="timeline-picker__footer-left">
-        <el-date-picker
-          v-model="currentDate"
-          type="date"
-          placeholder="选择日期"
-          format="YYYY-MM-DD"
-          value-format="YYYY-MM-DD"
-          size="small"
-          class="timeline-picker__date"
-          :disabled-date="disabledDate"
-          @change="handleDateChange"
-        />
-
-        <el-button-group v-if="showPlayback" size="small">
-          <el-button title="上一个有效节点" @click="stepNode(-1)">
+    <div class="timeline-picker__main">
+      <div v-if="showPlayback || showControls" class="timeline-picker__playback">
+        <div v-if="showControls" class="timeline-picker__date-wrap">
+          <el-date-picker
+            v-model="currentDate"
+            type="date"
+            placeholder="选择日期"
+            format="YYYY-MM-DD"
+            value-format="YYYY-MM-DD"
+            size="small"
+            :disabled-date="disabledDate"
+            @change="handleDateChange"
+          />
+        </div>
+        <template v-if="showPlayback">
+          <button
+            type="button"
+            class="timeline-picker__media-btn"
+            title="跳到开始"
+            @click="skipToStart"
+          >
             <el-icon><DArrowLeft /></el-icon>
-          </el-button>
-          <el-button
-            :type="isPlaying ? 'danger' : 'success'"
-            :title="isPlaying ? '暂停' : '播放序列'"
+          </button>
+          <button
+            type="button"
+            class="timeline-picker__media-btn"
+            title="上一个有效节点"
+            @click="stepNode(-1)"
+          >
+            <el-icon><CaretLeft /></el-icon>
+          </button>
+          <button
+            type="button"
+            class="timeline-picker__media-btn timeline-picker__media-btn--play"
+            :title="isPlaying ? '暂停' : '播放'"
             @click="togglePlay"
           >
             <el-icon>
               <VideoPause v-if="isPlaying" />
               <VideoPlay v-else />
             </el-icon>
-            <span class="timeline-picker__play-label">{{ isPlaying ? '暂停' : '播放' }}</span>
-          </el-button>
-          <el-button title="下一个有效节点" @click="stepNode(1)">
+          </button>
+          <button
+            type="button"
+            class="timeline-picker__media-btn"
+            title="下一个有效节点"
+            @click="stepNode(1)"
+          >
+            <el-icon><CaretRight /></el-icon>
+          </button>
+          <button
+            type="button"
+            class="timeline-picker__media-btn"
+            title="跳到结束"
+            @click="skipToEnd"
+          >
             <el-icon><DArrowRight /></el-icon>
-          </el-button>
-        </el-button-group>
+          </button>
+        </template>
+      </div>
 
-        <el-select
-          v-if="showPlayback"
-          v-model="playSpeed"
-          size="small"
-          class="timeline-picker__speed-select"
-          placeholder="倍速"
-          @change="updatePlayTimer"
-        >
-          <el-option label="0.5x" :value="200" />
-          <el-option label="1.0x" :value="100" />
-          <el-option label="2.0x" :value="50" />
-          <el-option label="4.0x" :value="25" />
-        </el-select>
-
-        <el-checkbox v-if="showRange" v-model="rangeEnabled" size="small">
-          范围选择
-        </el-checkbox>
+      <div class="timeline-picker__viewport">
+        <TimelineViewport
+          :current-minute="currentMinute"
+          :nodes="currentDateNodes"
+          :range-enabled="rangeEnabled"
+          :auto-follow="isPlaying"
+          @seek="setCurrentMinute"
+          @range-change="handleRangeChange"
+        />
       </div>
 
       <div class="timeline-picker__current">
@@ -106,15 +96,19 @@
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import dayjs from 'dayjs'
 import {
+  ArrowLeft,
+  ArrowRight,
+  CaretLeft,
+  CaretRight,
   DArrowLeft,
   DArrowRight,
   VideoPlay,
-  VideoPause,
-  Rank
+  VideoPause
 } from '@element-plus/icons-vue'
+import TimelineViewport from './TimelineViewport.vue'
 
 defineOptions({ name: 'TimelinePicker' })
 
@@ -154,16 +148,6 @@ const props = defineProps({
     type: Boolean,
     default: true
   },
-  /** 范围起始分钟（0-1439） */
-  rangeStart: {
-    type: Number,
-    default: 480
-  },
-  /** 范围结束分钟（0-1439） */
-  rangeEnd: {
-    type: Number,
-    default: 720
-  },
   /** 有效时间戳列表（Unix 秒），用于节点步进与播放 */
   timestamps: {
     type: Array,
@@ -183,39 +167,16 @@ const emit = defineEmits([
   'pause'
 ])
 
-const ZOOM_SPAN_MAP = {
-  1: 1440,
-  2: 720,
-  3: 360,
-  4: 180,
-  5: 60,
-  6: 30,
-  7: 10,
-  8: 1
-}
-
-const timelineCanvas = ref(null)
-const timelineContainer = ref(null)
+const PLAY_INTERVAL_MS = 100
 
 const currentDate = ref(props.modelValue)
 const currentNodeIndex = ref(0)
 const freeMinute = ref(parseTimeInput(props.time) ?? 634)
-const zoomLevel = ref(1)
-const viewSpanMinutes = ref(1440)
-const viewStartMinute = ref(0)
 
 const isPlaying = ref(false)
-const playSpeed = ref(100)
 let playTimer = null
 
 const rangeEnabled = ref(false)
-const rangeStart = ref(props.rangeStart)
-const rangeEnd = ref(props.rangeEnd)
-let draggingRangeHandle = null
-
-const isDraggingTimeline = ref(false)
-let dragStartX = 0
-let dragStartViewStart = 0
 
 function parseTimeInput(value) {
   if (value === null || value === undefined || value === '') return null
@@ -334,31 +295,6 @@ const disabledDate = (date) => {
 
 const currentTimeStr = computed(() => formatMinuteToTime(currentMinute.value))
 
-const cursorLeftPercent = computed(() => {
-  if (viewSpanMinutes.value <= 0) return 0
-  const pct =
-    ((currentMinute.value - viewStartMinute.value) / viewSpanMinutes.value) * 100
-  return Math.max(0, Math.min(100, pct))
-})
-
-const rangeStyle = computed(() => {
-  if (rangeStart.value === null || rangeEnd.value === null) {
-    return { display: 'none' }
-  }
-  const leftPct = Math.max(
-    0,
-    Math.min(100, ((rangeStart.value - viewStartMinute.value) / viewSpanMinutes.value) * 100)
-  )
-  const rightPct = Math.max(
-    0,
-    Math.min(100, ((rangeEnd.value - viewStartMinute.value) / viewSpanMinutes.value) * 100)
-  )
-  return {
-    left: `${leftPct}%`,
-    width: `${Math.max(0, rightPct - leftPct)}%`
-  }
-})
-
 watch(
   () => props.modelValue,
   (val) => {
@@ -373,7 +309,6 @@ watch(currentDate, (val) => {
   if (hasTimestampData.value) {
     setCurrentMinute(currentMinute.value)
   }
-  drawTimeline()
 })
 
 watch(
@@ -391,7 +326,6 @@ watch(
   () => {
     if (hasTimestampData.value) {
       initFromTimestamps()
-      drawTimeline()
     }
   }
 )
@@ -401,220 +335,41 @@ watch([currentMinute, currentDate, currentTimestamp], () => {
   emitChange()
 })
 
-watch(
-  () => [props.rangeStart, props.rangeEnd],
-  ([start, end]) => {
-    rangeStart.value = start
-    rangeEnd.value = end
-  }
-)
-
-watch([rangeStart, rangeEnd], ([start, end]) => {
+const handleRangeChange = ({ start, end }) => {
   emit('update:rangeStart', start)
   emit('update:rangeEnd', end)
   emit('range-change', { start, end })
-})
-
-const handleZoomChange = (val) => {
-  const newSpan = ZOOM_SPAN_MAP[val] || 1440
-  const center = currentMinute.value
-  viewSpanMinutes.value = newSpan
-  viewStartMinute.value = Math.max(
-    0,
-    Math.min(1440 - newSpan, center - newSpan / 2)
-  )
-  drawTimeline()
-}
-
-const drawTimeline = () => {
-  const canvas = timelineCanvas.value
-  if (!canvas) return
-
-  const ctx = canvas.getContext('2d')
-  const width = canvas.clientWidth
-  const height = canvas.clientHeight
-  const dpr = window.devicePixelRatio || 1
-
-  canvas.width = width * dpr
-  canvas.height = height * dpr
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-  ctx.clearRect(0, 0, width, height)
-
-  ctx.fillStyle = '#ffffff'
-  ctx.fillRect(0, 0, width, height)
-
-  const startM = viewStartMinute.value
-  const spanM = viewSpanMinutes.value
-
-  let majorInterval = 120
-  let minorInterval = 30
-  if (spanM <= 120) {
-    majorInterval = 15
-    minorInterval = 1
-  } else if (spanM <= 360) {
-    majorInterval = 60
-    minorInterval = 10
-  } else if (spanM <= 720) {
-    majorInterval = 120
-    minorInterval = 30
-  }
-
-  for (let m = 0; m <= 1440; m++) {
-    if (m < startM || m > startM + spanM) continue
-
-    const x = ((m - startM) / spanM) * width
-    const isMajor = m % majorInterval === 0
-    const isMinor = m % minorInterval === 0
-
-    ctx.beginPath()
-    ctx.lineWidth = isMajor ? 1.5 : 1
-
-    if (isMajor) {
-      ctx.strokeStyle = '#94a3b8'
-      ctx.moveTo(x, 0)
-      ctx.lineTo(x, 22)
-    } else if (isMinor) {
-      ctx.strokeStyle = '#cbd5e1'
-      ctx.moveTo(x, 0)
-      ctx.lineTo(x, 14)
-    } else if (spanM <= 180) {
-      ctx.strokeStyle = '#e2e8f0'
-      ctx.moveTo(x, 0)
-      ctx.lineTo(x, 8)
-    }
-    ctx.stroke()
-
-    if (isMajor) {
-      const h = Math.floor(m / 60)
-      const min = m % 60
-      const timeStr = `${String(h).padStart(2, '0')}:${String(min).padStart(2, '0')}`
-
-      ctx.fillStyle = '#64748b'
-      ctx.font = '11px monospace'
-
-      if (m === 0 && startM === 0) {
-        ctx.textAlign = 'left'
-        ctx.fillText(timeStr, Math.max(4, x), 36)
-      } else if (m === 1440 && Math.abs(startM + spanM - 1440) < 1) {
-        ctx.textAlign = 'right'
-        ctx.fillText(timeStr, Math.min(width - 4, x), 36)
-      } else {
-        ctx.textAlign = 'center'
-        ctx.fillText(timeStr, x, 36)
-      }
-    }
-  }
-
-  ctx.beginPath()
-  ctx.strokeStyle = '#e2e8f0'
-  ctx.lineWidth = 2
-  ctx.moveTo(0, 42)
-  ctx.lineTo(width, 42)
-  ctx.stroke()
-
-  if (hasTimestampData.value) {
-    for (const node of currentDateNodes.value) {
-      if (node.minute === currentMinute.value) continue
-      if (node.minute < startM || node.minute > startM + spanM) continue
-      const x = ((node.minute - startM) / spanM) * width
-      ctx.beginPath()
-      ctx.fillStyle = '#93c5fd'
-      ctx.arc(x, 50, 2.5, 0, Math.PI * 2)
-      ctx.fill()
-    }
-  }
-}
-
-const getMinuteByEventX = (offsetX, elementWidth) => {
-  const ratio = offsetX / elementWidth
-  const targetM = viewStartMinute.value + ratio * viewSpanMinutes.value
-  return Math.max(0, Math.min(1439, Math.round(targetM)))
-}
-
-const onMouseDown = (e) => {
-  const rect = e.currentTarget.getBoundingClientRect()
-  const offsetX = e.clientX - rect.left
-
-  isDraggingTimeline.value = true
-  dragStartX = e.clientX
-  dragStartViewStart = viewStartMinute.value
-
-  setCurrentMinute(getMinuteByEventX(offsetX, rect.width))
-  drawTimeline()
-}
-
-const onMouseMove = (e) => {
-  if (draggingRangeHandle) {
-    const rect = timelineContainer.value.getBoundingClientRect()
-    const offsetX = e.clientX - rect.left
-    const m = getMinuteByEventX(offsetX, rect.width)
-    if (draggingRangeHandle === 'left') {
-      if (m < rangeEnd.value) rangeStart.value = m
-    } else if (m > rangeStart.value) {
-      rangeEnd.value = m
-    }
-    return
-  }
-
-  if (!isDraggingTimeline.value) return
-
-  const dx = e.clientX - dragStartX
-  const rect = timelineContainer.value.getBoundingClientRect()
-  const pxPerMinute = rect.width / viewSpanMinutes.value
-  const minuteDelta = -dx / pxPerMinute
-
-  viewStartMinute.value = Math.max(
-    0,
-    Math.min(1440 - viewSpanMinutes.value, dragStartViewStart + minuteDelta)
-  )
-  drawTimeline()
-}
-
-const onMouseUp = () => {
-  isDraggingTimeline.value = false
-  draggingRangeHandle = null
-}
-
-const onWheel = (e) => {
-  if (e.ctrlKey) {
-    zoomLevel.value =
-      e.deltaY < 0
-        ? Math.min(8, zoomLevel.value + 1)
-        : Math.max(1, zoomLevel.value - 1)
-    handleZoomChange(zoomLevel.value)
-    return
-  }
-
-  const deltaM = (e.deltaY > 0 ? 30 : -30) * (viewSpanMinutes.value / 1440)
-  viewStartMinute.value = Math.max(
-    0,
-    Math.min(1440 - viewSpanMinutes.value, viewStartMinute.value + deltaM)
-  )
-  drawTimeline()
-}
-
-const startDragRangeHandle = (side) => {
-  draggingRangeHandle = side
 }
 
 const handleDateChange = () => {
   emit('date-change', currentDate.value)
 }
 
-const ensureNodeInView = () => {
-  if (
-    currentMinute.value < viewStartMinute.value ||
-    currentMinute.value > viewStartMinute.value + viewSpanMinutes.value
-  ) {
-    viewStartMinute.value = Math.max(
-      0,
-      Math.min(
-        1440 - viewSpanMinutes.value,
-        currentMinute.value - viewSpanMinutes.value / 2
-      )
-    )
-    drawTimeline()
+const changeDay = (offset) => {
+  if (hasTimestampData.value && availableDates.value.length) {
+    const idx = availableDates.value.indexOf(currentDate.value)
+    const nextIdx = idx + offset
+    if (nextIdx >= 0 && nextIdx < availableDates.value.length) {
+      currentDate.value = availableDates.value[nextIdx]
+      emit('date-change', currentDate.value)
+    }
+    return
   }
+
+  currentDate.value = dayjs(currentDate.value).add(offset, 'day').format('YYYY-MM-DD')
+  emit('date-change', currentDate.value)
+}
+
+const goToday = () => {
+  const today = dayjs().format('YYYY-MM-DD')
+  if (hasTimestampData.value && availableDates.value.length) {
+    currentDate.value = availableDates.value.includes(today)
+      ? today
+      : availableDates.value[availableDates.value.length - 1]
+  } else {
+    currentDate.value = today
+  }
+  emit('date-change', currentDate.value)
 }
 
 const stepNode = (dir) => {
@@ -624,7 +379,22 @@ const stepNode = (dir) => {
   } else {
     setCurrentMinute(currentMinute.value + dir * props.step)
   }
-  ensureNodeInView()
+}
+
+const skipToStart = () => {
+  if (hasTimestampData.value && currentDateNodes.value.length) {
+    currentNodeIndex.value = 0
+  } else {
+    setCurrentMinute(0)
+  }
+}
+
+const skipToEnd = () => {
+  if (hasTimestampData.value && currentDateNodes.value.length) {
+    currentNodeIndex.value = currentDateNodes.value.length - 1
+  } else {
+    setCurrentMinute(1439)
+  }
 }
 
 const initFromTimestamps = () => {
@@ -642,16 +412,6 @@ const initFromTimestamps = () => {
     setCurrentMinute(parsed)
   } else {
     currentNodeIndex.value = 0
-  }
-}
-
-const autoFollowViewport = () => {
-  if (currentMinute.value > viewStartMinute.value + viewSpanMinutes.value * 0.8) {
-    viewStartMinute.value = Math.min(
-      1440 - viewSpanMinutes.value,
-      viewStartMinute.value + viewSpanMinutes.value * 0.2
-    )
-    drawTimeline()
   }
 }
 
@@ -691,8 +451,7 @@ const startPlay = () => {
   emit('play')
   playTimer = setInterval(() => {
     if (!advancePlayStep()) return
-    autoFollowViewport()
-  }, playSpeed.value)
+  }, PLAY_INTERVAL_MS)
 }
 
 const togglePlay = () => {
@@ -703,23 +462,8 @@ const togglePlay = () => {
   }
 }
 
-const updatePlayTimer = () => {
-  if (isPlaying.value) {
-    stopPlay()
-    startPlay()
-  }
-}
-
 const jumpToTimeMinutes = (minutes) => {
   setCurrentMinute(minutes)
-  viewStartMinute.value = Math.max(
-    0,
-    Math.min(
-      1440 - viewSpanMinutes.value,
-      currentMinute.value - viewSpanMinutes.value / 2
-    )
-  )
-  drawTimeline()
 }
 
 const handleKeyDown = (e) => {
@@ -733,13 +477,10 @@ const handleKeyDown = (e) => {
   }
 }
 
-onMounted(async () => {
+onMounted(() => {
   if (hasTimestampData.value) {
     initFromTimestamps()
   }
-  await nextTick()
-  drawTimeline()
-  window.addEventListener('resize', drawTimeline)
   if (props.keyboardEnabled) {
     window.addEventListener('keydown', handleKeyDown)
   }
@@ -747,23 +488,26 @@ onMounted(async () => {
 
 onUnmounted(() => {
   stopPlay()
-  window.removeEventListener('resize', drawTimeline)
   window.removeEventListener('keydown', handleKeyDown)
 })
 
 defineExpose({
   jumpToTime: jumpToTimeMinutes,
+  goToday,
+  changeDay,
   stepNode,
+  skipToStart,
+  skipToEnd,
   togglePlay,
   startPlay,
-  stopPlay,
-  drawTimeline
+  stopPlay
 })
 </script>
 
 <style scoped>
 .timeline-picker {
   width: 100%;
+  overflow: visible;
   background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 12px;
@@ -774,169 +518,108 @@ defineExpose({
     sans-serif;
 }
 
-.timeline-picker__footer {
+.timeline-picker__toolbar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-top: 16px;
-  padding-top: 16px;
-  border-top: 1px solid #f1f5f9;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #f1f5f9;
 }
 
-.timeline-picker__footer-left {
+.timeline-picker__main {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 16px;
+  overflow: visible;
 }
 
-.timeline-picker__date {
-  width: 100px;
+.timeline-picker__playback {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
 }
 
-.timeline-picker__date :deep(.el-input__wrapper) {
-  padding-left: 8px;
-  padding-right: 8px;
+.timeline-picker__media-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: #2563eb;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+  transition: opacity 0.15s;
+}
+
+.timeline-picker__media-btn:hover {
+  opacity: 0.75;
+}
+
+.timeline-picker__media-btn--play {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: #2563eb;
+  color: #fff;
+  font-size: 22px;
+  box-shadow: 0 2px 8px rgb(37 99 235 / 0.35);
+}
+
+.timeline-picker__media-btn--play:hover {
+  opacity: 0.9;
+  background: #1d4ed8;
+}
+
+.timeline-picker__date-wrap {
+  width: 112px;
+  flex-shrink: 0;
+}
+
+.timeline-picker__date-wrap :deep(.el-date-editor) {
+  width: 100% !important;
+  --el-date-editor-width: 100%;
+}
+
+.timeline-picker__date-wrap :deep(.el-input__wrapper) {
+  padding-left: 6px;
+  padding-right: 4px;
+}
+
+.timeline-picker__date-wrap :deep(.el-input__inner) {
+  font-size: 12px;
 }
 
 .timeline-picker__current {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
-  gap: 12px;
-  padding: 6px 16px;
-  background: #f8fafc;
+  position: relative;
+  z-index: 2;
+  margin-left: 24px;
+  height: 28px;
+  padding: 0 10px;
+  background: #fff;
   border: 1px solid #e2e8f0;
   border-radius: 999px;
 }
 
 .timeline-picker__current-time {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 18px;
+  font-size: 13px;
   font-weight: 700;
+  line-height: 1;
   color: #2563eb;
+  white-space: nowrap;
 }
 
 .timeline-picker__viewport {
-  position: relative;
-  margin-bottom: 8px;
-  user-select: none;
-}
-
-.timeline-picker__canvas-wrap {
-  position: relative;
-  width: 100%;
-  height: 60px;
-  overflow: hidden;
-  cursor: crosshair;
-  background: #fff;
-  border: 1px solid #e2e8f0;
-  border-radius: 8px;
-  box-shadow: inset 0 2px 4px rgb(0 0 0 / 0.06);
-}
-
-.timeline-picker__canvas {
-  position: absolute;
-  inset: 0;
-  display: block;
-  width: 100%;
-  height: 100%;
-}
-
-.timeline-picker__range {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  background: rgb(59 130 246 / 0.15);
-  border-left: 2px solid #2563eb;
-  border-right: 2px solid #2563eb;
-  pointer-events: none;
-  transition: all 75ms;
-}
-
-.timeline-picker__range-handle {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  color: #fff;
-  font-size: 8px;
-  background: #2563eb;
-  cursor: ew-resize;
-  pointer-events: auto;
-}
-
-.timeline-picker__range-handle--left {
-  left: 0;
-}
-
-.timeline-picker__range-handle--right {
-  right: 0;
-}
-
-.timeline-picker__cursor {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 14px;
-  z-index: 20;
-  pointer-events: none;
-  transform: translateX(-50%);
-  transition: left 75ms;
-}
-
-.timeline-picker__cursor-line {
-  position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: 50%;
-  width: 2px;
-  transform: translateX(-50%);
-  background: #2563eb;
-}
-
-.timeline-picker__cursor-tick {
-  position: absolute;
-  left: 50%;
-  width: 14px;
-  height: 2px;
-  transform: translateX(-50%);
-  background: #2563eb;
-  border-radius: 1px;
-}
-
-.timeline-picker__cursor-tick--top {
-  top: 0;
-}
-
-.timeline-picker__cursor-tick--bottom {
-  bottom: 0;
-}
-
-.timeline-picker__cursor-tooltip {
-  position: absolute;
-  top: -28px;
-  left: 50%;
-  z-index: 30;
-  transform: translateX(-50%);
-  padding: 2px 8px;
-  border-radius: 4px;
-  background: #0f172a;
-  color: #fff;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 11px;
-  white-space: nowrap;
-  box-shadow: 0 2px 4px rgb(0 0 0 / 0.15);
-}
-
-.timeline-picker__speed-select {
-  width: 85px;
-}
-
-.timeline-picker__play-label {
-  margin-left: 4px;
+  flex: 1;
+  min-width: 0;
 }
 </style>

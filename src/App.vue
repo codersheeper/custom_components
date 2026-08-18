@@ -11,10 +11,10 @@
 
 <script setup>
 import { ref } from 'vue'
-import { allTimestamps } from './mock/index.js'
+import { timestampsEvery6Min } from './mock/index.js'
 import TimelinePicker from './components/timeline-picker/TimelinePicker.vue'
 
-const timestamps = allTimestamps.timestamps
+const timestamps = timestampsEvery6Min.timestamps
 const date = ref('2026-08-14')
 const time = ref('00:00:00')
 
@@ -25,7 +25,7 @@ const handleChange = (payload) => {
 
 <style scoped>
 .app-page {
-  min-height: 100vh;
+  min-height: 100%;
   padding: 40px 24px;
   background: #f8fafc;
   display: flex;
