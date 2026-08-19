@@ -6,7 +6,7 @@
       @mousedown="onMouseDown"
       @mousemove="onMouseMove"
       @mouseup="onMouseUp"
-      @mouseleave="onMouseUp"
+      @mouseleave="onTrackMouseLeave"
       @wheel.prevent="onWheel"
     >
       <canvas ref="trackCanvas" class="timeline-track__canvas" />
@@ -31,13 +31,14 @@
       </div>
 
       <div
-        v-if="!isEmpty"
-        class="timeline-track__cursor"
-        :style="{ left: cursorLeftPercent + '%' }"
+        v-if="weatherTooltip"
+        class="timeline-track__weather-tip"
+        :style="weatherTooltipStyle"
       >
-        <div class="timeline-track__cursor-tick timeline-track__cursor-tick--top" />
-        <div class="timeline-track__cursor-line" />
-        <div class="timeline-track__cursor-tick timeline-track__cursor-tick--bottom" />
+        <div class="timeline-track__weather-tip-time">{{ weatherTooltip.time }}</div>
+        <ul class="timeline-track__weather-tip-list">
+          <li v-for="label in weatherTooltip.labels" :key="label">{{ label }}</li>
+        </ul>
       </div>
     </div>
   </div>
@@ -63,6 +64,17 @@ const ZOOM_SPAN_MAP = {
 const TOTAL_MINUTES = 1440
 /** Canvas 轨道两侧留白，用于刻度标签不被裁切 */
 const CANVAS_EDGE_PAD = 18
+/** 节点圆点 Y 坐标（与 drawTimeline 一致） */
+const NODE_Y = 28
+/** 天气点 hover 命中半径（px） */
+const NODE_HIT_RADIUS = 7
+
+/** 强对流天气类型中文名 */
+const WEATHER_LABELS = {
+  HI: '冰雹',
+  TS: '雷暴大风',
+  OHP: '强降水'
+}
 
 const props = defineProps({
   /** 当前选中分钟（0-1439） */
@@ -70,7 +82,7 @@ const props = defineProps({
     type: Number,
     default: 0
   },
-  /** 有效节点，项需包含 minute 字段 */
+  /** 有效节点，项需包含 minute 字段，weather 非空表示有强对流天气 */
   nodes: {
     type: Array,
     default: () => []
@@ -94,6 +106,18 @@ const isEmpty = computed(() => props.nodes.length === 0)
 
 const trackCanvas = ref(null)
 const trackContainer = ref(null)
+
+/** 天气点 hover 提示 */
+const weatherTooltip = ref(null)
+
+/** 天气提示框定位样式 */
+const weatherTooltipStyle = computed(() => {
+  if (!weatherTooltip.value) return {}
+  return {
+    left: `${weatherTooltip.value.x}px`,
+    top: `${weatherTooltip.value.y}px`
+  }
+})
 
 // --- 视口状态（组件内部维护） ---
 /** 当前缩放等级（1-6），Ctrl + 滚轮切换 */
@@ -121,14 +145,6 @@ const rangeEnd = ref(720)
 const emitRangeChange = () => {
   emit('range-change', { start: rangeStart.value, end: rangeEnd.value })
 }
-
-/** 游标在时间轴上的水平位置（百分比） */
-const cursorLeftPercent = computed(() => {
-  if (viewSpanMinutes.value <= 0) return 0
-  const pct =
-    ((props.currentMinute - viewStartMinute.value) / viewSpanMinutes.value) * 100
-  return Math.max(0, Math.min(100, pct))
-})
 
 /** 范围选择高亮区域的 left / width 样式 */
 const rangeStyle = computed(() => {
@@ -190,7 +206,7 @@ const centerOnCurrentMinute = () => {
   )
 }
 
-/** 重绘 Canvas：刻度、基线、有效节点圆点 */
+/** 重绘 Canvas：刻度、基线、有效节点圆点、游标 */
 const drawTimeline = () => {
   const canvas = trackCanvas.value
   if (!canvas) return
@@ -219,7 +235,7 @@ const drawTimeline = () => {
   const fineTickLen = 3
   const labelY = 18
   const baselineY = 22
-  const nodeY = 28
+  const nodeY = NODE_Y
 
   let majorInterval = 120
   let minorInterval = 30
@@ -283,22 +299,113 @@ const drawTimeline = () => {
     if (node.minute < startM || node.minute > startM + spanM) continue
     const x = minuteToX(node.minute)
     ctx.beginPath()
-    ctx.fillStyle = '#93c5fd'
+    ctx.fillStyle = node.weather?.length ? '#ef4444' : '#93c5fd'
     ctx.arc(x, nodeY, 2, 0, Math.PI * 2)
     ctx.fill()
   }
+
+  if (!isEmpty.value) {
+    const cursorX = minuteToX(props.currentMinute)
+    const tickHalf = 7
+    ctx.strokeStyle = '#2563eb'
+    ctx.lineWidth = 2
+    ctx.lineCap = 'round'
+
+    ctx.beginPath()
+    ctx.moveTo(cursorX - tickHalf, 1)
+    ctx.lineTo(cursorX + tickHalf, 1)
+    ctx.stroke()
+
+    ctx.beginPath()
+    ctx.moveTo(cursorX, 2)
+    ctx.lineTo(cursorX, height - 2)
+    ctx.stroke()
+
+    ctx.beginPath()
+    ctx.moveTo(cursorX - tickHalf, height - 1)
+    ctx.lineTo(cursorX + tickHalf, height - 1)
+    ctx.stroke()
+  }
 }
 
-/** 将鼠标/触摸点的 X 坐标转换为分钟数 */
+/** 将鼠标位置的 X 坐标转换为分钟数 */
 const getMinuteByEventX = (offsetX, elementWidth) => {
   const ratio = offsetX / elementWidth
   const targetM = viewStartMinute.value + ratio * viewSpanMinutes.value
   return Math.max(0, Math.min(TOTAL_MINUTES - 1, Math.round(targetM)))
 }
 
+/** 分钟数格式化为 HH:mm */
+function formatNodeTime(minute) {
+  const h = Math.floor(minute / 60)
+  const m = minute % 60
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+}
+
+/** 获取当前视口下的 minute → canvas X 转换 */
+function getMinuteToX(width) {
+  const startM = viewStartMinute.value
+  const spanM = viewSpanMinutes.value
+  const edgePad = CANVAS_EDGE_PAD
+  const trackWidth = width - edgePad * 2
+  return (minute) => edgePad + ((minute - startM) / spanM) * trackWidth
+}
+
+/** 更新天气点 hover 提示 */
+function updateWeatherHover(e) {
+  if (isEmpty.value || isDraggingTimeline.value || draggingRangeHandle) {
+    weatherTooltip.value = null
+    return
+  }
+
+  const canvas = trackCanvas.value
+  if (!canvas || !trackContainer.value) return
+
+  const rect = trackContainer.value.getBoundingClientRect()
+  const offsetX = e.clientX - rect.left
+  const offsetY = e.clientY - rect.top
+  const canvasX = offsetX + CANVAS_EDGE_PAD
+  const minuteToX = getMinuteToX(canvas.clientWidth)
+  const startM = viewStartMinute.value
+  const spanM = viewSpanMinutes.value
+
+  let hitNode = null
+  let hitDist = NODE_HIT_RADIUS
+
+  for (const node of props.nodes) {
+    if (!node.weather?.length) continue
+    if (node.minute < startM || node.minute > startM + spanM) continue
+
+    const dist = Math.hypot(canvasX - minuteToX(node.minute), offsetY - NODE_Y)
+    if (dist <= hitDist) {
+      hitDist = dist
+      hitNode = node
+    }
+  }
+
+  if (!hitNode) {
+    weatherTooltip.value = null
+    return
+  }
+
+  weatherTooltip.value = {
+    x: offsetX,
+    y: offsetY - 8,
+    time: formatNodeTime(hitNode.minute),
+    labels: hitNode.weather.map((code) => WEATHER_LABELS[code] || code)
+  }
+}
+
+/** 清除天气 hover 提示 */
+function clearWeatherHover() {
+  weatherTooltip.value = null
+}
+
 /** 按下：定位游标并开始记录拖拽起点 */
 const onMouseDown = (e) => {
   if (isEmpty.value) return
+
+  clearWeatherHover()
 
   const rect = e.currentTarget.getBoundingClientRect()
   const offsetX = e.clientX - rect.left
@@ -311,9 +418,10 @@ const onMouseDown = (e) => {
   nextTick(drawTimeline)
 }
 
-/** 移动：拖拽范围手柄或平移视口 */
+/** 移动：拖拽范围手柄、平移视口或更新天气 hover */
 const onMouseMove = (e) => {
   if (draggingRangeHandle) {
+    clearWeatherHover()
     const rect = trackContainer.value.getBoundingClientRect()
     const offsetX = e.clientX - rect.left
     const m = getMinuteByEventX(offsetX, rect.width)
@@ -325,7 +433,14 @@ const onMouseMove = (e) => {
     return
   }
 
-  if (!isDraggingTimeline.value || isEmpty.value) return
+  if (!isDraggingTimeline.value) {
+    updateWeatherHover(e)
+    return
+  }
+
+  if (isEmpty.value) return
+
+  clearWeatherHover()
 
   const dx = e.clientX - dragStartX
   const rect = trackContainer.value.getBoundingClientRect()
@@ -342,6 +457,12 @@ const onMouseMove = (e) => {
 const onMouseUp = () => {
   isDraggingTimeline.value = false
   draggingRangeHandle = null
+}
+
+/** 鼠标离开轨道 */
+const onTrackMouseLeave = () => {
+  clearWeatherHover()
+  onMouseUp()
 }
 
 /** 切换缩放等级，以当前分钟为中心调整视口 */
@@ -384,12 +505,19 @@ watch([rangeStart, rangeEnd], () => {
   emitRangeChange()
 }, { immediate: true })
 
-// 游标变化时跟随视口并重绘
+// 游标变化时更新视口并重绘；超出可见区域时拉回
 watch(
   () => props.currentMinute,
   () => {
     if (props.autoFollow) {
-      autoFollowViewport()
+      if (
+        props.currentMinute < viewStartMinute.value ||
+        props.currentMinute > viewStartMinute.value + viewSpanMinutes.value
+      ) {
+        ensureNodeInView()
+      } else {
+        autoFollowViewport()
+      }
     } else {
       ensureNodeInView()
     }
@@ -401,6 +529,7 @@ watch(
 watch(
   () => [viewStartMinute.value, viewSpanMinutes.value],
   () => {
+    clearWeatherHover()
     nextTick(drawTimeline)
   }
 )
@@ -494,42 +623,38 @@ onUnmounted(() => {
   right: 0;
 }
 
-.timeline-track__cursor {
+.timeline-track__weather-tip {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  width: 14px;
-  z-index: 20;
+  z-index: 30;
   pointer-events: none;
-  transform: translateX(-50%);
-  transition: left 75ms;
+  transform: translate(-50%, -100%);
+  padding: 6px 8px;
+  min-width: 72px;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  box-shadow: 0 8px 16px rgb(15 23 42 / 0.12);
 }
 
-.timeline-track__cursor-line {
-  position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: 50%;
-  width: 2px;
-  transform: translateX(-50%);
-  background: #2563eb;
+.timeline-track__weather-tip-time {
+  margin-bottom: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #2563eb;
+  white-space: nowrap;
 }
 
-.timeline-track__cursor-tick {
-  position: absolute;
-  left: 50%;
-  width: 14px;
-  height: 2px;
-  transform: translateX(-50%);
-  background: #2563eb;
-  border-radius: 1px;
+.timeline-track__weather-tip-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
-.timeline-track__cursor-tick--top {
-  top: 0;
-}
-
-.timeline-track__cursor-tick--bottom {
-  bottom: 0;
+.timeline-track__weather-tip-list li {
+  font-size: 11px;
+  line-height: 1.5;
+  color: #dc2626;
+  white-space: nowrap;
 }
 </style>

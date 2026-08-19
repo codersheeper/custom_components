@@ -11,10 +11,10 @@
 
 <script setup>
 import { ref } from 'vue'
-import { timestampsEvery6Min, emptyTimestamps } from './mock/index.js'
+import { timestampsEvery6Min, timestampsEvery3Min, allTimestamps, emptyTimestamps, randomTimestamps } from './mock/index.js'
 import TimelinePicker from './components/timeline-picker/TimelinePicker.vue'
 
-const timestamps = timestampsEvery6Min.timestamps
+const timestamps = randomTimestamps.timestamps
 const date = ref('2026-08-14')
 const time = ref('00:00:00')
 

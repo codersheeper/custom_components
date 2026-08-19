@@ -2,7 +2,7 @@
   <div class="timeline-picker">
     <div class="timeline-picker__main">
       <div
-        v-if="showPlayback || showControls || showRange"
+        v-if="showPlayback || showControls"
         class="timeline-picker__playback"
       >
         <div v-if="showControls" class="timeline-picker__date-row">
@@ -66,9 +66,8 @@
           <button
             type="button"
             class="timeline-picker__media-btn"
-            title="跳到开始"
-            :disabled="!hasNodes"
-            @click="skipToStart"
+            title="前一天"
+            @click="changeDay(-1)"
           >
             <el-icon><DArrowLeft /></el-icon>
           </button>
@@ -105,9 +104,9 @@
           <button
             type="button"
             class="timeline-picker__media-btn"
-            title="跳到结束"
-            :disabled="!hasNodes"
-            @click="skipToEnd"
+            title="后一天"
+            :disabled="!canSelectNextDay"
+            @click="changeDay(1)"
           >
             <el-icon><DArrowRight /></el-icon>
           </button>
@@ -170,25 +169,20 @@ const props = defineProps({
     type: Boolean,
     default: true
   },
-  /** 是否显示范围选择 */
-  showRange: {
-    type: Boolean,
-    default: false
-  },
-  /** 是否显示底部控制栏 */
+  /** 是否显示左侧日期与控制栏 */
   showControls: {
     type: Boolean,
     default: true
   },
-  /** 是否启用键盘左右键微调 */
+  /** 是否启用键盘左右键快捷键 */
   keyboardEnabled: {
     type: Boolean,
     default: true
   },
-  /** 有效时间戳列表（Unix 秒），用于节点步进与播放 */
+  /** 有效时间戳，格式 { "unix秒": ["HI", ...] }，空数组表示无强对流天气 */
   timestamps: {
-    type: Array,
-    default: () => []
+    type: Object,
+    default: () => ({})
   }
 })
 
@@ -205,13 +199,15 @@ const emit = defineEmits([
 ])
 
 /** 播放定时器间隔（毫秒），实际间隔 = 值 / playSpeed */
-const PLAY_INTERVAL_MS = 100
+const PLAY_INTERVAL_MS = 200
 /** 可选播放倍速 */
 const PLAY_SPEED_OPTIONS = [1, 2, 4, 8]
 
 const currentDate = ref(props.modelValue)
 /** 当前节点在 currentDateNodes 中的索引 */
 const currentNodeIndex = ref(0)
+/** 按天切换后的游标落点：first 首个节点 / last 末个节点 */
+let pendingDayJump = null
 
 /** 是否正在播放 */
 const isPlaying = ref(false)
@@ -220,6 +216,10 @@ let playTimer = null
 
 /** 是否启用范围选择 */
 const rangeEnabled = ref(false)
+/** 范围起始分钟 */
+const rangeStart = ref(null)
+/** 范围结束分钟 */
+const rangeEnd = ref(null)
 /** 占位开关，暂无业务逻辑 */
 const displaySwitch = ref(false)
 /** 展开菜单容器 ref，用于点击外部关闭 */
@@ -294,18 +294,25 @@ function formatMinuteToTime(minute) {
 }
 
 /** 是否传入了 timestamps */
-const hasTimestampData = computed(() => props.timestamps.length > 0)
+const hasTimestampData = computed(() => Object.keys(props.timestamps).length > 0)
 
-/** 按日期分组的节点：{ 'YYYY-MM-DD': [{ ts, minute }] } */
+/** 按日期分组的节点：{ 'YYYY-MM-DD': [{ ts, minute, weather }] } */
 const timestampsByDate = computed(() => {
   const map = {}
-  for (const ts of props.timestamps) {
+
+  for (const [tsKey, weather] of Object.entries(props.timestamps)) {
+    const ts = Number(tsKey)
     const d = dayjs.unix(ts)
     const dateKey = d.format('YYYY-MM-DD')
     const minute = d.hour() * 60 + d.minute()
     if (!map[dateKey]) map[dateKey] = []
-    map[dateKey].push({ ts, minute })
+    map[dateKey].push({
+      ts,
+      minute,
+      weather: Array.isArray(weather) ? weather : []
+    })
   }
+
   for (const dateKey of Object.keys(map)) {
     map[dateKey].sort((a, b) => a.minute - b.minute)
   }
@@ -320,6 +327,23 @@ const currentDateNodes = computed(
 /** 当前日期是否有有效节点 */
 const hasNodes = computed(() => currentDateNodes.value.length > 0)
 
+/** 范围内有效节点在 currentDateNodes 中的索引 */
+const rangeNodeIndices = computed(() => {
+  if (!rangeEnabled.value || rangeStart.value === null || rangeEnd.value === null) {
+    return []
+  }
+  const start = rangeStart.value
+  const end = rangeEnd.value
+  const indices = []
+  currentDateNodes.value.forEach((node, i) => {
+    if (node.minute >= start && node.minute <= end) indices.push(i)
+  })
+  return indices
+})
+
+/** 范围内是否有可循环播放的节点 */
+const hasRangeNodes = computed(() => rangeNodeIndices.value.length > 0)
+
 /** 当前选中分钟（0-1439），无节点时为 null */
 const currentMinute = computed(() => {
   if (!hasNodes.value) return null
@@ -332,6 +356,13 @@ const currentTimestamp = computed(() => {
   if (!hasNodes.value) return null
   const idx = Math.min(currentNodeIndex.value, currentDateNodes.value.length - 1)
   return currentDateNodes.value[idx]?.ts ?? null
+})
+
+/** 当前选中节点的强对流天气类型，无数据时为 [] */
+const currentWeather = computed(() => {
+  if (!hasNodes.value) return []
+  const idx = Math.min(currentNodeIndex.value, currentDateNodes.value.length - 1)
+  return currentDateNodes.value[idx]?.weather ?? []
 })
 
 /** 吸附到最近有效节点 */
@@ -349,6 +380,12 @@ function setCurrentMinute(minute) {
     }
   }
   currentNodeIndex.value = bestIdx
+}
+
+/** 跳到范围内第一个数据点 */
+function jumpToRangeStart() {
+  if (!hasRangeNodes.value) return
+  currentNodeIndex.value = rangeNodeIndices.value[0]
 }
 
 /** 查找节点索引，direction：-1 向前 / 1 向后 */
@@ -375,12 +412,18 @@ function emitChange() {
     date: currentDate.value,
     time: hasNodes.value ? formatMinuteToTime(currentMinute.value) : null,
     minute: currentMinute.value,
-    timestamp: currentTimestamp.value
+    timestamp: currentTimestamp.value,
+    weather: currentWeather.value
   })
 }
 
 /** 日期选择器禁用规则：仅允许今天之前的日期 */
 const disabledDate = (date) => !dayjs(date).isBefore(dayjs(), 'day')
+
+/** 后一天是否可选（不能选今天及以后） */
+const canSelectNextDay = computed(() =>
+  dayjs(currentDate.value).add(1, 'day').isBefore(dayjs(), 'day')
+)
 
 /** 右侧当前时间展示文本 */
 const currentTimeStr = computed(() => formatMinuteToTime(currentMinute.value))
@@ -395,15 +438,22 @@ watch(
   }
 )
 
-// 日期变更：同步 v-model，重新吸附或进入 empty 态
+// 日期变更：同步 v-model；按天切换时落到首/末节点，否则吸附到相近分钟
 watch(currentDate, () => {
   emit('update:modelValue', currentDate.value)
   if (hasNodes.value) {
-    setCurrentMinute(currentMinute.value ?? 0)
+    if (pendingDayJump === 'last') {
+      currentNodeIndex.value = currentDateNodes.value.length - 1
+    } else if (pendingDayJump === 'first') {
+      currentNodeIndex.value = 0
+    } else {
+      setCurrentMinute(currentMinute.value ?? 0)
+    }
   } else {
     stopPlay()
     currentNodeIndex.value = 0
   }
+  pendingDayJump = null
 })
 
 // 同步外部 v-model:time
@@ -441,8 +491,17 @@ watch(hasNodes, (val) => {
   if (!val) stopPlay()
 })
 
+// 播放中开启范围时，从区间内第一个数据点重新开始循环
+watch(rangeEnabled, (enabled) => {
+  if (enabled && isPlaying.value && hasRangeNodes.value) {
+    jumpToRangeStart()
+  }
+})
+
 /** 转发范围变更 */
 const handleRangeChange = ({ start, end }) => {
+  rangeStart.value = start
+  rangeEnd.value = end
   emit('update:rangeStart', start)
   emit('update:rangeEnd', end)
   emit('range-change', { start, end })
@@ -453,23 +512,33 @@ const handleDateChange = () => {
   emit('date-change', currentDate.value)
 }
 
-/** 步进节点，dir：-1 上一个 / 1 下一个 */
+/** 步进节点，dir：-1 上一个 / 1 下一个；范围开启时在区间内循环 */
 const stepNode = (dir) => {
   if (!hasNodes.value) return
+
+  if (rangeEnabled.value && hasRangeNodes.value) {
+    const indices = rangeNodeIndices.value
+    let pos = indices.indexOf(currentNodeIndex.value)
+    if (pos < 0) {
+      currentNodeIndex.value = dir > 0 ? indices[0] : indices[indices.length - 1]
+      return
+    }
+    pos = (pos + dir + indices.length) % indices.length
+    currentNodeIndex.value = indices[pos]
+    return
+  }
+
   const target = currentMinute.value + dir * props.step
   currentNodeIndex.value = findNodeIndexByMinute(target, dir)
 }
 
-/** 跳到首个节点 */
-const skipToStart = () => {
-  if (!hasNodes.value) return
-  currentNodeIndex.value = 0
-}
-
-/** 跳到末个节点 */
-const skipToEnd = () => {
-  if (!hasNodes.value) return
-  currentNodeIndex.value = currentDateNodes.value.length - 1
+/** 按天切换日期，offset：-1 前一天落到末节点 / 1 后一天落到首节点 */
+const changeDay = (offset) => {
+  const next = dayjs(currentDate.value).add(offset, 'day')
+  if (!next.isBefore(dayjs(), 'day')) return
+  pendingDayJump = offset < 0 ? 'last' : 'first'
+  currentDate.value = next.format('YYYY-MM-DD')
+  emit('date-change', currentDate.value)
 }
 
 /** 根据 timestamps 初始化日期与节点 */
@@ -491,11 +560,22 @@ const initFromTimestamps = () => {
   }
 }
 
-/** 播放单步推进，到达末尾返回 false */
+/** 播放单步推进；范围开启时在区间内循环，否则到达末尾返回 false */
 const advancePlayStep = () => {
   if (!hasNodes.value) {
     stopPlay()
     return false
+  }
+
+  if (rangeEnabled.value && hasRangeNodes.value) {
+    const indices = rangeNodeIndices.value
+    const pos = indices.indexOf(currentNodeIndex.value)
+    if (pos < 0) {
+      currentNodeIndex.value = indices[0]
+      return true
+    }
+    currentNodeIndex.value = indices[(pos + 1) % indices.length]
+    return true
   }
 
   const target = currentMinute.value + props.step
@@ -530,9 +610,13 @@ const stopPlay = () => {
   emit('pause')
 }
 
-/** 开始播放 */
+/** 开始播放；范围开启时从区间内第一个数据点开始 */
 const startPlay = () => {
   if (!hasNodes.value) return
+  if (rangeEnabled.value) {
+    if (!hasRangeNodes.value) return
+    jumpToRangeStart()
+  }
   isPlaying.value = true
   emit('play')
   restartPlayTimer()
