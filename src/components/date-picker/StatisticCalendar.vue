@@ -75,7 +75,7 @@
 
 <script setup>
 import { ref, computed, nextTick, onMounted } from 'vue'
-import dayjs from 'dayjs'
+import moment from 'moment'
 
 const props = defineProps({
   /**
@@ -92,7 +92,7 @@ const props = defineProps({
   }
 })
 
-const currentDate = ref(dayjs().format('YYYY-MM-DD'))
+const currentDate = ref(moment().format('YYYY-MM-DD'))
 const isVisible = ref(false)
 const isMounted = ref(false)
 
@@ -115,9 +115,7 @@ const handleVisibleChange = async (val) => {
 }
 
 // 禁用当前日期之后的日期
-const disabledDate = (time) => {
-  return time.getTime() > Date.now()
-}
+const disabledDate = (time) => moment(time).isAfter(moment())
 
 // 颜色配置
 const colors = {
@@ -128,7 +126,7 @@ const colors = {
 
 // 获取指定日期的数据
 const getData = (date) => {
-  const dateStr = dayjs(date).format('YYYY-MM-DD')
+  const dateStr = moment(date).format('YYYY-MM-DD')
   return props.weatherData[dateStr]
 }
 
@@ -147,7 +145,7 @@ const getPercentage = (date, type) => {
   return Math.round(((data[type] || 0) / total) * 100)
 }
 
-const formatDate = (date) => dayjs(date).format('YYYY-MM-DD')
+const formatDate = (date) => moment(date).format('YYYY-MM-DD')
 
 const getChartStyle = (date) => {
   const data = getData(date)

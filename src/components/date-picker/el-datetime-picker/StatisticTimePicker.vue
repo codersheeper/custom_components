@@ -72,7 +72,7 @@
 
 <script setup>
 import { ref, nextTick, onMounted, computed, watch } from 'vue'
-import dayjs from 'dayjs'
+import moment from 'moment'
 
 const props = defineProps({
   /**
@@ -98,7 +98,7 @@ const props = defineProps({
 })
 const emit = defineEmits(['update:modelValue', 'change', 'visible-change', 'panel-change'])
 
-const disabledDate = (time) => time.getTime() > Date.now()
+const disabledDate = (time) => moment(time).isAfter(moment())
 
 const internalDate = ref(props.modelValue)
 const isVisible = ref(false)
@@ -147,7 +147,7 @@ const colors = {
 
 // 获取指定日期的数据
 const getData = (date) => {
-  const dateStr = dayjs(date).format('YYYY-MM-DD')
+  const dateStr = moment(date).format('YYYY-MM-DD')
   return props.weatherData[dateStr]
 }
 
@@ -166,7 +166,7 @@ const getPercentage = (date, type) => {
   return Math.round(((data[type] || 0) / total) * 100)
 }
 
-const formatDate = (date) => dayjs(date).format('YYYY-MM-DD')
+const formatDate = (date) => moment(date).format('YYYY-MM-DD')
 
 const getChartStyle = (date) => {
   const data = getData(date)

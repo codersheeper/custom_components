@@ -1,11 +1,8 @@
 <template>
   <div class="timeline-picker">
     <div class="timeline-picker__main">
-      <div
-        v-if="showPlayback || showControls"
-        class="timeline-picker__playback"
-      >
-        <div v-if="showControls" class="timeline-picker__date-row">
+      <div class="timeline-picker__playback">
+        <div class="timeline-picker__date-row">
           <div class="timeline-picker__date-wrap">
             <el-date-picker
               v-model="currentDate"
@@ -62,7 +59,7 @@
           </div>
           <el-switch v-model="displaySwitch" size="small" />
         </div>
-        <div v-if="showPlayback" class="timeline-picker__media-group">
+        <div class="timeline-picker__media-group">
           <button
             type="button"
             class="timeline-picker__media-btn"
@@ -133,7 +130,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
-import dayjs from 'dayjs'
+import moment from 'moment'
 import {
   CaretLeft,
   CaretRight,
@@ -152,9 +149,9 @@ const props = defineProps({
   /** 当前日期，格式 YYYY-MM-DD */
   modelValue: {
     type: String,
-    default: () => dayjs().format('YYYY-MM-DD')
+    default: () => moment().format('YYYY-MM-DD')
   },
-  /** 当前时间，格式 HH:mm:ss 或分钟数 0-1439 */
+  /** 当前时间，格式 HH:mm:ss（含真实秒）或分钟数 0-1439 */
   time: {
     type: [String, Number],
     default: null
@@ -163,16 +160,6 @@ const props = defineProps({
   step: {
     type: Number,
     default: 1
-  },
-  /** 是否显示底部播放控制 */
-  showPlayback: {
-    type: Boolean,
-    default: true
-  },
-  /** 是否显示左侧日期与控制栏 */
-  showControls: {
-    type: Boolean,
-    default: true
   },
   /** 是否启用键盘左右键快捷键 */
   keyboardEnabled: {
@@ -189,8 +176,6 @@ const props = defineProps({
 const emit = defineEmits([
   'update:modelValue',
   'update:time',
-  'update:rangeStart',
-  'update:rangeEnd',
   'change',
   'date-change',
   'range-change',
@@ -271,26 +256,24 @@ const handleDocumentClick = (e) => {
   }
 }
 
-/** 解析 time 为分钟数（0-1439），无效时返回 null */
+/** 一天最大分钟数（含 23:59:59） */
+const MAX_MINUTE = 1439 + 59 / 60
+
+/** 解析 time 为分钟数（可含秒小数），无效时返回 null */
 function parseTimeInput(value) {
   if (value === null || value === undefined || value === '') return null
   if (typeof value === 'number') {
-    return Math.max(0, Math.min(1439, Math.round(value)))
+    return Math.max(0, Math.min(MAX_MINUTE, value))
   }
-  const parts = String(value).split(':')
-  if (parts.length < 2) return null
-  const h = parseInt(parts[0], 10)
-  const m = parseInt(parts[1], 10)
-  if (Number.isNaN(h) || Number.isNaN(m)) return null
-  return Math.max(0, Math.min(1439, h * 60 + m))
+  const parsed = moment(String(value), ['HH:mm:ss', 'HH:mm'], true)
+  if (!parsed.isValid()) return null
+  return Math.max(0, Math.min(MAX_MINUTE, parsed.hour() * 60 + parsed.minute() + parsed.second() / 60))
 }
 
-/** 分钟数格式化为 HH:mm:ss，无效时返回占位符 */
-function formatMinuteToTime(minute) {
-  if (minute === null || minute === undefined) return '--:--:--'
-  const h = Math.floor(minute / 60)
-  const m = minute % 60
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:00`
+/** 将 Unix 秒格式化为 HH:mm:ss，无效时返回占位符 */
+function formatTimestampToTime(ts) {
+  if (ts === null || ts === undefined) return '--:--:--'
+  return moment.unix(ts).format('HH:mm:ss')
 }
 
 /** 是否传入了 timestamps */
@@ -302,9 +285,9 @@ const timestampsByDate = computed(() => {
 
   for (const [tsKey, weather] of Object.entries(props.timestamps)) {
     const ts = Number(tsKey)
-    const d = dayjs.unix(ts)
+    const d = moment.unix(ts)
     const dateKey = d.format('YYYY-MM-DD')
-    const minute = d.hour() * 60 + d.minute()
+    const minute = d.hour() * 60 + d.minute() + d.second() / 60
     if (!map[dateKey]) map[dateKey] = []
     map[dateKey].push({
       ts,
@@ -344,7 +327,7 @@ const rangeNodeIndices = computed(() => {
 /** 范围内是否有可循环播放的节点 */
 const hasRangeNodes = computed(() => rangeNodeIndices.value.length > 0)
 
-/** 当前选中分钟（0-1439），无节点时为 null */
+/** 当前选中分钟（可含秒小数），无节点时为 null */
 const currentMinute = computed(() => {
   if (!hasNodes.value) return null
   const idx = Math.min(currentNodeIndex.value, currentDateNodes.value.length - 1)
@@ -410,7 +393,7 @@ function findNodeIndexByMinute(target, direction) {
 function emitChange() {
   emit('change', {
     date: currentDate.value,
-    time: hasNodes.value ? formatMinuteToTime(currentMinute.value) : null,
+    time: hasNodes.value ? formatTimestampToTime(currentTimestamp.value) : null,
     minute: currentMinute.value,
     timestamp: currentTimestamp.value,
     weather: currentWeather.value
@@ -418,15 +401,15 @@ function emitChange() {
 }
 
 /** 日期选择器禁用规则：仅允许今天之前的日期 */
-const disabledDate = (date) => !dayjs(date).isBefore(dayjs(), 'day')
+const disabledDate = (date) => !moment(date).isBefore(moment(), 'day')
 
 /** 后一天是否可选（不能选今天及以后） */
 const canSelectNextDay = computed(() =>
-  dayjs(currentDate.value).add(1, 'day').isBefore(dayjs(), 'day')
+  moment(currentDate.value).add(1, 'day').isBefore(moment(), 'day')
 )
 
 /** 右侧当前时间展示文本 */
-const currentTimeStr = computed(() => formatMinuteToTime(currentMinute.value))
+const currentTimeStr = computed(() => formatTimestampToTime(currentTimestamp.value))
 
 // 同步外部 v-model 日期
 watch(
@@ -462,7 +445,7 @@ watch(
   (val) => {
     if (!hasNodes.value) return
     const parsed = parseTimeInput(val)
-    if (parsed !== null && parsed !== currentMinute.value) {
+    if (parsed !== null && Math.abs(parsed - (currentMinute.value ?? -1)) > 0.5 / 60) {
       setCurrentMinute(parsed)
     }
   }
@@ -482,7 +465,7 @@ watch(
 
 // 选中状态变更：同步 v-model:time 并触发 change
 watch([currentMinute, currentDate, currentTimestamp], () => {
-  emit('update:time', hasNodes.value ? formatMinuteToTime(currentMinute.value) : null)
+  emit('update:time', hasNodes.value ? formatTimestampToTime(currentTimestamp.value) : null)
   emitChange()
 })
 
@@ -498,13 +481,19 @@ watch(rangeEnabled, (enabled) => {
   }
 })
 
-/** 转发范围变更 */
+/** 转发范围变更，触发 range-change 并返回新旧范围 */
 const handleRangeChange = ({ start, end }) => {
+  const old = {
+    start: rangeStart.value,
+    end: rangeEnd.value
+  }
+  const next = { start, end }
+
+  if (old.start === next.start && old.end === next.end) return
+
   rangeStart.value = start
   rangeEnd.value = end
-  emit('update:rangeStart', start)
-  emit('update:rangeEnd', end)
-  emit('range-change', { start, end })
+  emit('range-change', { old, new: next })
 }
 
 /** 日期选择器 change 回调 */
@@ -534,8 +523,8 @@ const stepNode = (dir) => {
 
 /** 按天切换日期，offset：-1 前一天落到末节点 / 1 后一天落到首节点 */
 const changeDay = (offset) => {
-  const next = dayjs(currentDate.value).add(offset, 'day')
-  if (!next.isBefore(dayjs(), 'day')) return
+  const next = moment(currentDate.value).add(offset, 'day')
+  if (!next.isBefore(moment(), 'day')) return
   pendingDayJump = offset < 0 ? 'last' : 'first'
   currentDate.value = next.format('YYYY-MM-DD')
   emit('date-change', currentDate.value)

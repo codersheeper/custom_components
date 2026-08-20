@@ -72,6 +72,7 @@
 
 <script setup>
 import { ref, watch, nextTick, onMounted } from 'vue'
+import moment from 'moment'
 
 // Props & Emits
 const props = defineProps({
@@ -88,39 +89,25 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue'])
 
 // Date Utils
-const pad = (value) => String(value).padStart(2, '0')
-const formatDate = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-const formatMonth = (date) => `${date.getFullYear()}-${pad(date.getMonth() + 1)}`
+const formatDate = (date) => moment(date).format('YYYY-MM-DD')
+const formatMonth = (date) => moment(date).format('YYYY-MM')
 
 const parseDate = (value) => {
-  if (!value) return new Date()
-  if (value instanceof Date) return value
-  if (typeof value === 'string') {
-    const parts = value.split('-').map(Number)
-    if (parts.length >= 3 && parts[0] && parts[1] && parts[2]) {
-      return new Date(parts[0], parts[1] - 1, parts[2])
-    }
-    const parsed = new Date(value)
-    return Number.isNaN(parsed.getTime()) ? new Date() : parsed
-  }
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime()) ? new Date() : parsed
+  if (!value) return moment()
+  const parsed = moment(value)
+  return parsed.isValid() ? parsed : moment()
 }
 
-const addMonths = (date, offset) => new Date(date.getFullYear(), date.getMonth() + offset, 1)
 const getMonthRange = (date) => {
-  const year = date.getFullYear()
-  const month = date.getMonth()
-  const start = new Date(year, month, 1)
-  const end = new Date(year, month + 1, 0)
+  const m = moment(date)
   return {
-    start: formatDate(start),
-    end: formatDate(end)
+    start: m.clone().startOf('month').format('YYYY-MM-DD'),
+    end: m.clone().endOf('month').format('YYYY-MM-DD')
   }
 }
 
 // State
-const currentDate = ref(props.modelValue || formatDate(new Date()))
+const currentDate = ref(props.modelValue || moment().format('YYYY-MM-DD'))
 const isVisible = ref(false)
 const isMounted = ref(false)
 const cacheLimit = 9
@@ -255,19 +242,19 @@ const loadMonth = async (date) => {
 }
 
 const loadWithPreload = (date) => {
-  const current = new Date(date.getFullYear(), date.getMonth(), 1)
+  const current = moment(date).startOf('month')
   if (preloadMode === 'none') {
     loadMonth(current)
     return
   }
   if (preloadMode === 'next') {
     loadMonth(current)
-    loadMonth(addMonths(current, 1))
+    loadMonth(current.clone().add(1, 'month'))
     return
   }
-  loadMonth(addMonths(current, -1))
+  loadMonth(current.clone().subtract(1, 'month'))
   loadMonth(current)
-  loadMonth(addMonths(current, 1))
+  loadMonth(current.clone().add(1, 'month'))
 }
 
 // UI Events
@@ -299,7 +286,7 @@ const handlePanelChange = (date, mode) => {
 // UI Helpers
 const disabledDate = (time) => {
   if (!disableFuture) return false
-  return time.getTime() > Date.now()
+  return moment(time).isAfter(moment())
 }
 
 const getPrepared = (date) => {

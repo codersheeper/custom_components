@@ -46,6 +46,7 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from 'vue'
+import moment from 'moment'
 import { Rank } from '@element-plus/icons-vue'
 
 defineOptions({ name: 'TimelineViewport' })
@@ -77,12 +78,12 @@ const WEATHER_LABELS = {
 }
 
 const props = defineProps({
-  /** 当前选中分钟（0-1439） */
+  /** 当前选中时间（分钟，可含秒小数） */
   currentMinute: {
     type: Number,
     default: 0
   },
-  /** 有效节点，项需包含 minute 字段，weather 非空表示有强对流天气 */
+  /** 有效节点，项需包含 minute（可含秒小数）、ts 字段，weather 非空表示有强对流天气 */
   nodes: {
     type: Array,
     default: () => []
@@ -335,11 +336,15 @@ const getMinuteByEventX = (offsetX, elementWidth) => {
   return Math.max(0, Math.min(TOTAL_MINUTES - 1, Math.round(targetM)))
 }
 
-/** 分钟数格式化为 HH:mm */
-function formatNodeTime(minute) {
-  const h = Math.floor(minute / 60)
-  const m = minute % 60
-  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
+/** 节点时间格式化为 HH:mm:ss */
+function formatNodeTime(node) {
+  if (node.ts != null) {
+    return moment.unix(node.ts).format('HH:mm:ss')
+  }
+  return moment()
+    .startOf('day')
+    .add(Math.round(node.minute * 60), 'seconds')
+    .format('HH:mm:ss')
 }
 
 /** 获取当前视口下的 minute → canvas X 转换 */
@@ -391,7 +396,7 @@ function updateWeatherHover(e) {
   weatherTooltip.value = {
     x: offsetX,
     y: offsetY - 8,
-    time: formatNodeTime(hitNode.minute),
+    time: formatNodeTime(hitNode),
     labels: hitNode.weather.map((code) => WEATHER_LABELS[code] || code)
   }
 }

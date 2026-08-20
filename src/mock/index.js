@@ -1,3 +1,5 @@
+import moment from 'moment'
+
 const WEATHER_TYPES = ['HI', 'OHP', 'TS']
 
 /** 将 Unix 秒数组转为带假天气数据的对象 */
@@ -1470,13 +1472,10 @@ export const allTimestamps = {
 /** 生成连续多天的随机时间戳，携带强对流天气数据 */
 function createRandomTimestampsWithWeather(startDateStr, dayCount) {
   const result = {}
-  const [y, mo, d] = startDateStr.split('-').map(Number)
+  const start = moment(startDateStr, 'YYYY-MM-DD')
 
   for (let i = 0; i < dayCount; i++) {
-    const date = new Date(y, mo - 1, d + i)
-    const dayStart = Math.floor(
-      new Date(date.getFullYear(), date.getMonth(), date.getDate(), 0, 0, 0).getTime() / 1000
-    )
+    const dayStart = start.clone().add(i, 'days').startOf('day').unix()
     const count = 35 + (i * 11) % 35
     const minuteSet = new Set()
     let seed = i * 9973 + 42
@@ -1487,7 +1486,9 @@ function createRandomTimestampsWithWeather(startDateStr, dayCount) {
     }
 
     for (const minute of [...minuteSet].sort((a, b) => a - b)) {
-      const ts = dayStart + minute * 60
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff
+      const extraSeconds = seed % 60
+      const ts = dayStart + minute * 60 + extraSeconds
       seed = (seed * 1103515245 + 12345) & 0x7fffffff
 
       if (seed % 3 === 0) {
