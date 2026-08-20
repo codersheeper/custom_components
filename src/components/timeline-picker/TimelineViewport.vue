@@ -550,6 +550,7 @@ watch(
 onMounted(async () => {
   centerOnCurrentMinute()
   await nextTick()
+  console.log('onMounted', props.nodes)
   drawTimeline()
   window.addEventListener('resize', drawTimeline)
 })

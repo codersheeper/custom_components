@@ -256,18 +256,19 @@ const handleDocumentClick = (e) => {
   }
 }
 
-/** 一天最大分钟数（含 23:59:59） */
-const MAX_MINUTE = 1439 + 59 / 60
-
 /** 解析 time 为分钟数（可含秒小数），无效时返回 null */
 function parseTimeInput(value) {
+
+  /** 一天最大分钟数（含 23:59:59） */
+  const _MAX_MINUTE = 1439 + 59 / 60
+
   if (value === null || value === undefined || value === '') return null
   if (typeof value === 'number') {
-    return Math.max(0, Math.min(MAX_MINUTE, value))
+    return Math.max(0, Math.min(_MAX_MINUTE, value))
   }
   const parsed = moment(String(value), ['HH:mm:ss', 'HH:mm'], true)
   if (!parsed.isValid()) return null
-  return Math.max(0, Math.min(MAX_MINUTE, parsed.hour() * 60 + parsed.minute() + parsed.second() / 60))
+  return Math.max(0, Math.min(_MAX_MINUTE, parsed.hour() * 60 + parsed.minute() + parsed.second() / 60))
 }
 
 /** 将 Unix 秒格式化为 HH:mm:ss，无效时返回占位符 */
