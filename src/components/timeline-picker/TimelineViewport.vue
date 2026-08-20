@@ -18,13 +18,13 @@
       >
         <div
           class="timeline-track__range-handle timeline-track__range-handle--left"
-          @mousedown.stop="startDragRangeHandle('left')"
+          @mousedown.stop="startDragRangeHandle('left', $event)"
         >
           <el-icon><Rank /></el-icon>
         </div>
         <div
           class="timeline-track__range-handle timeline-track__range-handle--right"
-          @mousedown.stop="startDragRangeHandle('right')"
+          @mousedown.stop="startDragRangeHandle('right', $event)"
         >
           <el-icon><Rank /></el-icon>
         </div>
@@ -78,11 +78,6 @@ const WEATHER_LABELS = {
 }
 
 const props = defineProps({
-  /** 当前选中时间（分钟，可含秒小数） */
-  currentMinute: {
-    type: Number,
-    default: 0
-  },
   /** 有效节点，项需包含 minute（可含秒小数）、ts 字段，weather 非空表示有强对流天气 */
   nodes: {
     type: Array,
@@ -97,15 +92,25 @@ const props = defineProps({
   autoFollow: {
     type: Boolean,
     default: false
+  },
+  /** 时间步进粒度（分钟），用于节点切换与播放 */
+  step: {
+    type: Number,
+    default: 1
   }
 })
 
-const emit = defineEmits(['seek', 'range-change'])
+const emit = defineEmits(['time-change', 'range-change'])
 
 /** 无有效节点时为 empty 态 */
 const isEmpty = computed(() => props.nodes.length === 0)
 
+/** 当前节点在 nodes 中的索引 */
+const currentNodeIndex = ref(0)
+
+/** 刻度 / 节点 / 游标绘制画布 */
 const trackCanvas = ref(null)
+/** 轨道容器，用于鼠标坐标换算 */
 const trackContainer = ref(null)
 
 /** 天气点 hover 提示 */
@@ -136,13 +141,165 @@ let dragStartX = 0
 let dragStartViewStart = 0
 /** 正在拖拽的范围手柄：'left' | 'right' | null */
 let draggingRangeHandle = null
+/** 按下手柄时，鼠标分钟与边界分钟的差值，避免拖拽瞬间跳位 */
+let rangeDragGrabOffset = 0
 
 /** 范围起始分钟，默认 08:00 */
 const rangeStart = ref(480)
 /** 范围结束分钟，默认 12:00 */
 const rangeEnd = ref(720)
 
-/** 向父组件抛出当前范围 { start, end } */
+/** 范围内有效节点在 nodes 中的索引 */
+const rangeNodeIndices = computed(() => {
+  if (!props.rangeEnabled || rangeStart.value === null || rangeEnd.value === null) {
+    return []
+  }
+  const start = rangeStart.value
+  const end = rangeEnd.value
+  const indices = []
+  props.nodes.forEach((node, i) => {
+    if (node.minute >= start && node.minute <= end) indices.push(i)
+  })
+  return indices
+})
+
+/** 范围内是否有可循环播放的节点 */
+const hasRangeNodes = computed(() => rangeNodeIndices.value.length > 0)
+
+/** 当前选中分钟（可含秒小数），无节点时为 null */
+const currentMinute = computed(() => {
+  if (isEmpty.value) return null
+  const idx = Math.min(currentNodeIndex.value, props.nodes.length - 1)
+  return props.nodes[idx]?.minute ?? null
+})
+
+/** 当前选中 Unix 时间戳（秒），无节点时为 null */
+const currentTimestamp = computed(() => {
+  if (isEmpty.value) return null
+  const idx = Math.min(currentNodeIndex.value, props.nodes.length - 1)
+  return props.nodes[idx]?.ts ?? null
+})
+
+/** 当前选中节点的强对流天气类型 */
+const currentWeather = computed(() => {
+  if (isEmpty.value) return []
+  const idx = Math.min(currentNodeIndex.value, props.nodes.length - 1)
+  return props.nodes[idx]?.weather ?? []
+})
+
+/** 将 Unix 秒格式化为 HH:mm:ss */
+function formatTimestampToTime(ts) {
+  if (ts === null || ts === undefined) return '--:--:--'
+  return moment.unix(ts).format('HH:mm:ss')
+}
+
+/** 抛出当前选中状态 */
+function emitChange() {
+  emit('time-change', {
+    minute: currentMinute.value,
+    timestamp: currentTimestamp.value,
+    weather: currentWeather.value,
+    time: isEmpty.value ? null : formatTimestampToTime(currentTimestamp.value)
+  })
+}
+
+/** 吸附到最近有效节点 */
+function setCurrentMinute(minute) {
+  if (isEmpty.value) return
+
+  const list = props.nodes
+  let bestIdx = 0
+  let bestDist = Infinity
+  for (let i = 0; i < list.length; i++) {
+    const dist = Math.abs(list[i].minute - minute)
+    if (dist < bestDist) {
+      bestDist = dist
+      bestIdx = i
+    }
+  }
+  currentNodeIndex.value = bestIdx
+}
+
+/** 跳到范围内第一个数据点，成功返回 true */
+function jumpToRangeStart() {
+  if (!hasRangeNodes.value) return false
+  currentNodeIndex.value = rangeNodeIndices.value[0]
+  return true
+}
+
+/** 查找节点索引，direction：-1 向前 / 1 向后 */
+function findNodeIndexByMinute(target, direction) {
+  const list = props.nodes
+  if (!list.length) return 0
+
+  if (direction < 0) {
+    for (let i = list.length - 1; i >= 0; i--) {
+      if (list[i].minute <= target) return i
+    }
+    return 0
+  }
+
+  for (let i = 0; i < list.length; i++) {
+    if (list[i].minute >= target) return i
+  }
+  return list.length - 1
+}
+
+/** 步进节点，dir：-1 上一个 / 1 下一个；范围开启时在区间内循环 */
+function stepNode(dir) {
+  if (isEmpty.value) return
+
+  if (props.rangeEnabled && hasRangeNodes.value) {
+    const indices = rangeNodeIndices.value
+    let pos = indices.indexOf(currentNodeIndex.value)
+    if (pos < 0) {
+      currentNodeIndex.value = dir > 0 ? indices[0] : indices[indices.length - 1]
+      return
+    }
+    pos = (pos + dir + indices.length) % indices.length
+    currentNodeIndex.value = indices[pos]
+    return
+  }
+
+  const target = (currentMinute.value ?? 0) + dir * props.step
+  currentNodeIndex.value = findNodeIndexByMinute(target, dir)
+}
+
+/** 播放单步推进；范围开启时在区间内循环，否则到达末尾返回 false */
+function advancePlayStep() {
+  if (isEmpty.value) return false
+
+  if (props.rangeEnabled && hasRangeNodes.value) {
+    const indices = rangeNodeIndices.value
+    const pos = indices.indexOf(currentNodeIndex.value)
+    if (pos < 0) {
+      currentNodeIndex.value = indices[0]
+      return true
+    }
+    currentNodeIndex.value = indices[(pos + 1) % indices.length]
+    return true
+  }
+
+  const target = (currentMinute.value ?? 0) + props.step
+  const nextIdx = findNodeIndexByMinute(target, 1)
+  if (nextIdx <= currentNodeIndex.value) return false
+  currentNodeIndex.value = nextIdx
+  return true
+}
+
+/** 跳到当天第一个节点 */
+function jumpToFirst() {
+  if (isEmpty.value) return
+  currentNodeIndex.value = 0
+}
+
+/** 跳到当天最后一个节点 */
+function jumpToLast() {
+  if (isEmpty.value) return
+  currentNodeIndex.value = props.nodes.length - 1
+}
+
+/** 向父组件抛出当前范围 { start, end }（绝对分钟）；仅手柄 mouseup 时调用 */
 const emitRangeChange = () => {
   emit('range-change', { start: rangeStart.value, end: rangeEnd.value })
 }
@@ -179,11 +336,11 @@ const clampViewStart = (start, span) =>
 /** 游标超出可见区域时，将视口居中到当前分钟 */
 const ensureNodeInView = () => {
   if (
-    props.currentMinute < viewStartMinute.value ||
-    props.currentMinute > viewStartMinute.value + viewSpanMinutes.value
+    (currentMinute.value ?? 0) < viewStartMinute.value ||
+    (currentMinute.value ?? 0) > viewStartMinute.value + viewSpanMinutes.value
   ) {
     viewStartMinute.value = clampViewStart(
-      props.currentMinute - viewSpanMinutes.value / 2,
+      (currentMinute.value ?? 0) - viewSpanMinutes.value / 2,
       viewSpanMinutes.value
     )
   }
@@ -191,7 +348,7 @@ const ensureNodeInView = () => {
 
 /** 播放模式下，游标接近右边界时渐进平移视口 */
 const autoFollowViewport = () => {
-  if (props.currentMinute > viewStartMinute.value + viewSpanMinutes.value * 0.8) {
+  if ((currentMinute.value ?? 0) > viewStartMinute.value + viewSpanMinutes.value * 0.8) {
     viewStartMinute.value = Math.min(
       TOTAL_MINUTES - viewSpanMinutes.value,
       viewStartMinute.value + viewSpanMinutes.value * 0.2
@@ -202,7 +359,7 @@ const autoFollowViewport = () => {
 /** 将视口居中到当前分钟（初始化时使用） */
 const centerOnCurrentMinute = () => {
   viewStartMinute.value = clampViewStart(
-    props.currentMinute - viewSpanMinutes.value / 2,
+    (currentMinute.value ?? 0) - viewSpanMinutes.value / 2,
     viewSpanMinutes.value
   )
 }
@@ -238,6 +395,7 @@ const drawTimeline = () => {
   const baselineY = 22
   const nodeY = NODE_Y
 
+  // 视口越窄（放大越多），主/次刻度间隔越小
   let majorInterval = 120
   let minorInterval = 30
   if (spanM <= 120) {
@@ -288,6 +446,7 @@ const drawTimeline = () => {
     }
   }
 
+  // 基线
   ctx.beginPath()
   ctx.strokeStyle = '#e2e8f0'
   ctx.lineWidth = 2
@@ -295,8 +454,9 @@ const drawTimeline = () => {
   ctx.lineTo(width - edgePad, baselineY)
   ctx.stroke()
 
+  // 有效节点：有天气为红点，否则蓝点；当前选中由游标表示
   for (const node of props.nodes) {
-    if (node.minute === props.currentMinute) continue
+    if (node.minute === (currentMinute.value ?? 0)) continue
     if (node.minute < startM || node.minute > startM + spanM) continue
     const x = minuteToX(node.minute)
     ctx.beginPath()
@@ -305,8 +465,9 @@ const drawTimeline = () => {
     ctx.fill()
   }
 
+  // 当前选中游标（上下短横 + 竖线）
   if (!isEmpty.value) {
-    const cursorX = minuteToX(props.currentMinute)
+    const cursorX = minuteToX((currentMinute.value ?? 0))
     const tickHalf = 7
     ctx.strokeStyle = '#2563eb'
     ctx.lineWidth = 2
@@ -329,7 +490,7 @@ const drawTimeline = () => {
   }
 }
 
-/** 将鼠标位置的 X 坐标转换为分钟数 */
+/** 将轨道上的鼠标 X 按当前视口比例换成绝对分钟，并四舍五入到整分钟 */
 const getMinuteByEventX = (offsetX, elementWidth) => {
   const ratio = offsetX / elementWidth
   const targetM = viewStartMinute.value + ratio * viewSpanMinutes.value
@@ -406,7 +567,7 @@ function clearWeatherHover() {
   weatherTooltip.value = null
 }
 
-/** 按下：定位游标并开始记录拖拽起点 */
+/** 按下轨道：吸附游标，并准备拖拽平移视口 */
 const onMouseDown = (e) => {
   if (isEmpty.value) return
 
@@ -419,24 +580,55 @@ const onMouseDown = (e) => {
   dragStartX = e.clientX
   dragStartViewStart = viewStartMinute.value
 
-  emit('seek', getMinuteByEventX(offsetX, rect.width))
+  setCurrentMinute(getMinuteByEventX(offsetX, rect.width))
   nextTick(drawTimeline)
 }
 
-/** 移动：拖拽范围手柄、平移视口或更新天气 hover */
-const onMouseMove = (e) => {
-  if (draggingRangeHandle) {
-    clearWeatherHover()
-    const rect = trackContainer.value.getBoundingClientRect()
-    const offsetX = e.clientX - rect.left
-    const m = getMinuteByEventX(offsetX, rect.width)
-    if (draggingRangeHandle === 'left') {
-      if (m < rangeEnd.value) rangeStart.value = m
-    } else if (m > rangeStart.value) {
-      rangeEnd.value = m
-    }
-    return
+/** 按当前鼠标位置更新范围左右边界 */
+const updateRangeFromPointer = (e) => {
+  if (!draggingRangeHandle || !trackContainer.value) return
+  const rect = trackContainer.value.getBoundingClientRect()
+  const m = getMinuteByEventX(e.clientX - rect.left, rect.width) - rangeDragGrabOffset
+  if (draggingRangeHandle === 'left') {
+    rangeStart.value = Math.max(0, Math.min(m, rangeEnd.value - 1))
+  } else {
+    rangeEnd.value = Math.min(TOTAL_MINUTES - 1, Math.max(m, rangeStart.value + 1))
   }
+}
+
+/** 结束范围手柄拖拽（仅 mouseup 时抛出 range-change） */
+const stopRangeHandleDrag = () => {
+  if (!draggingRangeHandle) return
+  draggingRangeHandle = null
+  rangeDragGrabOffset = 0
+  window.removeEventListener('mousemove', onRangeHandleMouseMove)
+  window.removeEventListener('mouseup', onRangeHandleMouseUp)
+  emitRangeChange()
+}
+
+const onRangeHandleMouseMove = (e) => {
+  e.preventDefault()
+  updateRangeFromPointer(e)
+}
+
+const onRangeHandleMouseUp = () => {
+  stopRangeHandleDrag()
+}
+
+/** 开始拖拽范围手柄 */
+const startDragRangeHandle = (side, e) => {
+  draggingRangeHandle = side
+  clearWeatherHover()
+  const rect = trackContainer.value.getBoundingClientRect()
+  const mouseM = getMinuteByEventX(e.clientX - rect.left, rect.width)
+  rangeDragGrabOffset = mouseM - (side === 'left' ? rangeStart.value : rangeEnd.value)
+  window.addEventListener('mousemove', onRangeHandleMouseMove)
+  window.addEventListener('mouseup', onRangeHandleMouseUp)
+}
+
+/** 移动：平移视口或更新天气 hover */
+const onMouseMove = (e) => {
+  if (draggingRangeHandle) return
 
   if (!isDraggingTimeline.value) {
     updateWeatherHover(e)
@@ -458,24 +650,22 @@ const onMouseMove = (e) => {
   )
 }
 
-/** 释放：结束拖拽状态 */
+/** 释放：结束时间轴平移拖拽 */
 const onMouseUp = () => {
   isDraggingTimeline.value = false
-  draggingRangeHandle = null
 }
 
 /** 鼠标离开轨道 */
 const onTrackMouseLeave = () => {
   clearWeatherHover()
-  onMouseUp()
 }
 
-/** 切换缩放等级，以当前分钟为中心调整视口 */
+/** 切换缩放等级：以当前选中分钟为中心收窄/放宽视口，范围起止分钟不变 */
 const handleZoomChange = (level) => {
   const newSpan = ZOOM_SPAN_MAP[level] || TOTAL_MINUTES
   viewSpanMinutes.value = newSpan
   viewStartMinute.value = clampViewStart(
-    props.currentMinute - newSpan / 2,
+    (currentMinute.value ?? 0) - newSpan / 2,
     newSpan
   )
 }
@@ -500,24 +690,15 @@ const onWheel = (e) => {
   )
 }
 
-/** 开始拖拽范围选择手柄 */
-const startDragRangeHandle = (side) => {
-  draggingRangeHandle = side
-}
-
-// 范围变化时同步给父组件
-watch([rangeStart, rangeEnd], () => {
-  emitRangeChange()
-}, { immediate: true })
-
-// 游标变化时更新视口并重绘；超出可见区域时拉回
+// 选中节点变化时通知父组件，并更新视口
 watch(
-  () => props.currentMinute,
+  currentMinute,
   () => {
+    emitChange()
     if (props.autoFollow) {
       if (
-        props.currentMinute < viewStartMinute.value ||
-        props.currentMinute > viewStartMinute.value + viewSpanMinutes.value
+        (currentMinute.value ?? 0) < viewStartMinute.value ||
+        (currentMinute.value ?? 0) > viewStartMinute.value + viewSpanMinutes.value
       ) {
         ensureNodeInView()
       } else {
@@ -539,10 +720,15 @@ watch(
   }
 )
 
-// 有效节点列表变化后重绘
+// 有效节点列表变化后校正索引并重绘
 watch(
   () => props.nodes,
   () => {
+    if (isEmpty.value) {
+      currentNodeIndex.value = 0
+    } else {
+      currentNodeIndex.value = Math.min(currentNodeIndex.value, props.nodes.length - 1)
+    }
     nextTick(drawTimeline)
   }
 )
@@ -550,13 +736,24 @@ watch(
 onMounted(async () => {
   centerOnCurrentMinute()
   await nextTick()
-  console.log('onMounted', props.nodes)
   drawTimeline()
   window.addEventListener('resize', drawTimeline)
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', drawTimeline)
+  window.removeEventListener('mousemove', onRangeHandleMouseMove)
+  window.removeEventListener('mouseup', onRangeHandleMouseUp)
+})
+
+defineExpose({
+  setCurrentMinute,
+  jumpToRangeStart,
+  findNodeIndexByMinute,
+  stepNode,
+  advancePlayStep,
+  jumpToFirst,
+  jumpToLast
 })
 </script>
 
@@ -603,7 +800,6 @@ onUnmounted(() => {
   border-left: 2px solid #2563eb;
   border-right: 2px solid #2563eb;
   pointer-events: none;
-  transition: all 75ms;
 }
 
 .timeline-track__range-handle {

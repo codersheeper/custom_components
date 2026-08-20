@@ -1,25 +1,30 @@
 <template>
   <div class="app-page">
     <TimelinePicker
-      v-model="date"
-      v-model:time="time"
       :timestamps="timestamps"
-      @change="handleChange"
+      @date-change="handleDateChange"
+      @time-change="handleTimeChange"
+      @range-change="handleRangeChange"
     />
   </div>
 </template>
 
 <script setup>
-import { ref } from 'vue'
 import { timestampsEvery6Min, timestampsEvery3Min, allTimestamps, emptyTimestamps, randomTimestamps } from './mock/index.js'
 import TimelinePicker from './components/timeline-picker/TimelinePicker.vue'
 
 const timestamps = randomTimestamps.timestamps
-const date = ref('2026-08-14')
-const time = ref('00:00:00')
 
-const handleChange = (payload) => {
-  console.log('TimelinePicker change:', payload)
+const handleDateChange = (date) => {
+  console.log('TimelinePicker date-change:', date)
+}
+
+const handleTimeChange = (payload) => {
+  console.log('TimelinePicker time-change:', payload)
+}
+
+const handleRangeChange = (payload) => {
+  console.log('TimelinePicker range-change:', payload)
 }
 </script>
 
