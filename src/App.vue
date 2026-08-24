@@ -13,18 +13,18 @@
 import { timestampsEvery6Min, timestampsEvery3Min, allTimestamps, emptyTimestamps, randomTimestamps } from './mock/index.js'
 import TimelinePicker from './components/timeline-picker/TimelinePicker.vue'
 
-const timestamps = randomTimestamps.timestamps
+const timestamps = timestampsEvery3Min.timestamps
 
 const handleDateChange = (date) => {
   console.log('TimelinePicker date-change:', date)
 }
 
-const handleTimeChange = (payload) => {
-  console.log('TimelinePicker time-change:', payload)
+const handleTimeChange = (timestamp) => {
+  console.log('TimelinePicker time-change:', timestamp)
 }
 
 const handleRangeChange = (payload) => {
-  console.log('TimelinePicker range-change:', payload)
+  // console.log('TimelinePicker range-change:', payload)
 }
 </script>
 

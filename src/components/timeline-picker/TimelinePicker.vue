@@ -112,7 +112,7 @@
       <div class="timeline-picker__viewport">
         <TimelineViewport
           ref="viewportRef"
-          :nodes="currentDateNodes"
+          :nodes="timelineNodes"
           :range-enabled="rangeEnabled && hasNodes"
           :auto-follow="isPlaying"
           :step="step"
@@ -258,39 +258,27 @@ function formatTimestampToTime(ts) {
   return moment.unix(ts).format('HH:mm:ss')
 }
 
-/** 是否传入了 timestamps */
-const hasTimestampData = computed(() => Object.keys(props.timestamps).length > 0)
-
-/** 按日期分组的节点：{ 'YYYY-MM-DD': [{ ts, minute, weather }] } */
-const timestampsByDate = computed(() => {
-  const map = {}
-
-  for (const [tsKey, weather] of Object.entries(props.timestamps)) {
+/** 将 timestamps 解析为当天时间轴节点（由调用方按日期传入） */
+function timestampsToNodes(timestamps) {
+  const list = []
+  for (const [tsKey, weather] of Object.entries(timestamps || {})) {
     const ts = Number(tsKey)
     const d = moment.unix(ts)
-    const dateKey = d.format('YYYY-MM-DD')
-    const minute = d.hour() * 60 + d.minute() + d.second() / 60
-    if (!map[dateKey]) map[dateKey] = []
-    map[dateKey].push({
+    list.push({
       ts,
-      minute,
+      minute: d.hour() * 60 + d.minute() + d.second() / 60,
       weather: Array.isArray(weather) ? weather : []
     })
   }
+  list.sort((a, b) => a.minute - b.minute)
+  return list
+}
 
-  for (const dateKey of Object.keys(map)) {
-    map[dateKey].sort((a, b) => a.minute - b.minute)
-  }
-  return map
-})
+/** 当前时间轴节点，仅在 timestamps 更新时刷新，切日期本身不改这份数据 */
+const timelineNodes = ref([])
 
-/** 当前日期的有效节点 */
-const currentDateNodes = computed(
-  () => timestampsByDate.value[currentDate.value] || []
-)
-
-/** 当前日期是否有有效节点 */
-const hasNodes = computed(() => currentDateNodes.value.length > 0)
+/** 当前是否有有效节点 */
+const hasNodes = computed(() => timelineNodes.value.length > 0)
 
 /** 右侧当前时间展示文本 */
 const currentTimeStr = computed(() =>
@@ -300,13 +288,7 @@ const currentTimeStr = computed(() =>
 /** 接收 Viewport 选中变化，同步内部展示并对外转发 time-change */
 const handleViewportChange = (payload) => {
   selection.value = payload
-  emit('time-change', {
-    date: currentDate.value,
-    time: payload.time,
-    minute: payload.minute,
-    timestamp: payload.timestamp,
-    weather: payload.weather
-  })
+  emit('time-change', payload.timestamp)
 }
 
 /** 日期选择器禁用规则：仅允许今天之前的日期 */
@@ -317,36 +299,36 @@ const canSelectNextDay = computed(() =>
   moment(currentDate.value).add(1, 'day').isBefore(moment(), 'day')
 )
 
-// 日期变更：抛出 date-change；按天切换时落到首/末节点，否则吸附到相近分钟
-watch(currentDate, () => {
-  emit('date-change', currentDate.value)
-  const keepMinute = selection.value.minute ?? 0
+/** 按 timestamps 刷新时间轴节点，再落到首/末节点 */
+const applyTimestamps = () => {
+  timelineNodes.value = timestampsToNodes(props.timestamps)
   nextTick(() => {
     if (!hasNodes.value) {
       stopPlay()
       viewportRef.value?.jumpToFirst()
+      _tmpCursorTag = null
       return
     }
     if (_tmpCursorTag === 'last') {
       viewportRef.value?.jumpToLast()
-    } else if (_tmpCursorTag === 'first') {
-      viewportRef.value?.jumpToFirst()
     } else {
-      viewportRef.value?.setCurrentMinute(keepMinute)
+      viewportRef.value?.jumpToFirst()
     }
     _tmpCursorTag = null
   })
+}
+
+// 日期变更只抛 date-change，由调用方重新请求并传入 timestamps
+watch(currentDate, () => {
+  stopPlay()
+  emit('date-change', currentDate.value)
 })
 
+// 时间轴数据更新后再刷新节点与游标（此时才可能触发 time-change）
 watch(
   () => props.timestamps,
   () => {
-    if (hasTimestampData.value) {
-      initFromTimestamps()
-    } else {
-      stopPlay()
-      viewportRef.value?.jumpToFirst()
-    }
+    applyTimestamps()
   }
 )
 
@@ -388,23 +370,6 @@ const changeDay = (offset) => {
   if (!next.isBefore(moment(), 'day')) return
   _tmpCursorTag = offset < 0 ? 'last' : 'first'
   currentDate.value = next.format('YYYY-MM-DD')
-}
-
-/** 根据 timestamps 初始化：优先当天，否则落到有数据的最早日期，再跳到首节点 */
-const initFromTimestamps = () => {
-  const dates = Object.keys(timestampsByDate.value).sort()
-  if (!dates.length) {
-    viewportRef.value?.jumpToFirst()
-    return
-  }
-
-  if (!dates.includes(currentDate.value)) {
-    currentDate.value = dates[0]
-  }
-
-  nextTick(() => {
-    viewportRef.value?.jumpToFirst()
-  })
 }
 
 /** 按当前倍速重启播放定时器 */
@@ -460,9 +425,7 @@ const handleKeyDown = (e) => {
 }
 
 onMounted(() => {
-  if (hasTimestampData.value) {
-    initFromTimestamps()
-  }
+  applyTimestamps()
   if (props.keyboardEnabled) {
     window.addEventListener('keydown', handleKeyDown)
   }
